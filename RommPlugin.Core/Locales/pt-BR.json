@@ -170,6 +170,8 @@
     "context.install": "RomM: Instalar",
     "context.uninstall": "RomM: Desinstalar",
     "context.update_metadata": "RomM: Atualizar Metadados",
+    "context.update_metadata_progress": "Atualizando metadados de {0}...",
+    "context.update_metadata_done": "Metadados de {0} atualizados com sucesso.",
 
     "uninstall.files_not_found": "Arquivos de instalação de {0} não foram encontrados no disco.\nRemover do LaunchBox mesmo assim?",
     "uninstall.files_not_found_batch": "Arquivos de instalação não encontrados para {0} jogo(s):\n{1}\n\nRemover todos do LaunchBox?",

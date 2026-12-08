@@ -104,15 +104,26 @@ namespace RommPlugin
 
                 SessionSuppressStorage.Delete();
 
-                if (GitHubUpdateService.HasPendingUpdate())
+                // Handle the self-update flow before any other startup work.
+                // The updater exits LaunchBox, so running it in parallel with
+                // the auto sync used to kill the sync midway and hide the
+                // update prompt behind the sync progress window. If the user
+                // defers the update, startup continues normally (including
+                // the auto sync).
+                var hadPendingUpdate = GitHubUpdateService.HasPendingUpdate();
+                var updateOrchestrator = new PluginUpdateOrchestrator(new WinFormsUpdatePrompts());
+
+                if (updateOrchestrator.HandlePendingOnStartup() == StartupUpdateOutcome.Applying)
                 {
-                    new PluginUpdateOrchestrator(new WinFormsUpdatePrompts()).HandlePendingOnStartup();
                     return;
                 }
 
-                if (settings.AutoUpdateEnabled)
+                if (!hadPendingUpdate && settings.AutoUpdateEnabled)
                 {
-                    _ = new PluginUpdateOrchestrator(new WinFormsUpdatePrompts()).CheckAndPromptOnStartupAsync();
+                    if (await updateOrchestrator.CheckAndPromptOnStartupAsync() == StartupUpdateOutcome.Applying)
+                    {
+                        return;
+                    }
                 }
 
                 if (settings.ProcessPendingOnStartup)

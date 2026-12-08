@@ -50,14 +50,14 @@ namespace RommPlugin.Tests.Services
         }
 
         [Fact]
-        public void HandlePending_NoPending_ReturnsFalseWithoutPrompt()
+        public void HandlePending_NoPending_ReturnsContinueWithoutPrompt()
         {
             var prompts = CreatePrompts();
             var orchestrator = new PluginUpdateOrchestrator(
                 prompts.Object,
                 hasPendingUpdate: () => false);
 
-            Assert.False(orchestrator.HandlePendingOnStartup());
+            Assert.Equal(StartupUpdateOutcome.Continue, orchestrator.HandlePendingOnStartup());
             prompts.Verify(p => p.ConfirmUpdateNow(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
         }
@@ -74,12 +74,12 @@ namespace RommPlugin.Tests.Services
                 getCurrentVersion: () => new Version(1, 0, 0),
                 applyPendingUpdate: () => { applied = true; return true; });
 
-            Assert.True(orchestrator.HandlePendingOnStartup());
+            Assert.Equal(StartupUpdateOutcome.Applying, orchestrator.HandlePendingOnStartup());
             Assert.True(applied);
         }
 
         [Fact]
-        public void HandlePending_ConfirmNo_SkipsApply()
+        public void HandlePending_ConfirmNo_SkipsApplyAndContinuesStartup()
         {
             var prompts = CreatePrompts(confirmResult: false);
             var applied = false;
@@ -90,12 +90,12 @@ namespace RommPlugin.Tests.Services
                 getCurrentVersion: () => new Version(1, 0, 0),
                 applyPendingUpdate: () => { applied = true; return true; });
 
-            Assert.True(orchestrator.HandlePendingOnStartup());
+            Assert.Equal(StartupUpdateOutcome.Continue, orchestrator.HandlePendingOnStartup());
             Assert.False(applied);
         }
 
         [Fact]
-        public void HandlePending_ApplyFails_ShowsInfo()
+        public void HandlePending_ApplyFails_ShowsInfoAndContinuesStartup()
         {
             var prompts = CreatePrompts(confirmResult: true);
             var orchestrator = new PluginUpdateOrchestrator(
@@ -105,7 +105,7 @@ namespace RommPlugin.Tests.Services
                 getCurrentVersion: () => new Version(1, 0, 0),
                 applyPendingUpdate: () => false);
 
-            Assert.True(orchestrator.HandlePendingOnStartup());
+            Assert.Equal(StartupUpdateOutcome.Continue, orchestrator.HandlePendingOnStartup());
             prompts.Verify(p => p.ShowInfo(It.IsAny<string>()), Times.Once);
         }
 
@@ -117,8 +117,9 @@ namespace RommPlugin.Tests.Services
                 prompts.Object,
                 checkForUpdateAsync: () => Task.FromResult(NoUpdateResult()));
 
-            await orchestrator.CheckAndPromptOnStartupAsync();
+            var outcome = await orchestrator.CheckAndPromptOnStartupAsync();
 
+            Assert.Equal(StartupUpdateOutcome.Continue, outcome);
             prompts.Verify(p => p.ConfirmUpdateNow(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
             prompts.Verify(p => p.DownloadWithProgressAsync(
@@ -133,8 +134,9 @@ namespace RommPlugin.Tests.Services
                 prompts.Object,
                 checkForUpdateAsync: () => Task.FromResult(AvailableResult()));
 
-            await orchestrator.CheckAndPromptOnStartupAsync();
+            var outcome = await orchestrator.CheckAndPromptOnStartupAsync();
 
+            Assert.Equal(StartupUpdateOutcome.Continue, outcome);
             prompts.Verify(p => p.DownloadWithProgressAsync(
                 It.IsAny<GitHubReleaseAsset>(), It.IsAny<string>()), Times.Never);
         }
@@ -149,8 +151,9 @@ namespace RommPlugin.Tests.Services
                 checkForUpdateAsync: () => Task.FromResult(AvailableResult()),
                 applyPendingUpdate: () => { applied = true; return true; });
 
-            await orchestrator.CheckAndPromptOnStartupAsync();
+            var outcome = await orchestrator.CheckAndPromptOnStartupAsync();
 
+            Assert.Equal(StartupUpdateOutcome.Continue, outcome);
             Assert.False(applied);
             prompts.Verify(p => p.ShowInfo(It.IsAny<string>()), Times.Once);
         }
@@ -165,11 +168,27 @@ namespace RommPlugin.Tests.Services
                 checkForUpdateAsync: () => Task.FromResult(AvailableResult()),
                 applyPendingUpdate: () => { applied = true; return true; });
 
-            await orchestrator.CheckAndPromptOnStartupAsync();
+            var outcome = await orchestrator.CheckAndPromptOnStartupAsync();
 
+            Assert.Equal(StartupUpdateOutcome.Applying, outcome);
             Assert.True(applied);
             prompts.Verify(p => p.ConfirmUpdateNow(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Exactly(2));
+        }
+
+        [Fact]
+        public async Task Startup_ApplyFails_ShowsInfoAndContinuesStartup()
+        {
+            var prompts = CreatePrompts(confirmResult: true, downloadResult: true);
+            var orchestrator = new PluginUpdateOrchestrator(
+                prompts.Object,
+                checkForUpdateAsync: () => Task.FromResult(AvailableResult()),
+                applyPendingUpdate: () => false);
+
+            var outcome = await orchestrator.CheckAndPromptOnStartupAsync();
+
+            Assert.Equal(StartupUpdateOutcome.Continue, outcome);
+            prompts.Verify(p => p.ShowInfo(It.IsAny<string>()), Times.Once);
         }
 
         [Fact]
@@ -190,8 +209,9 @@ namespace RommPlugin.Tests.Services
                 checkForUpdateAsync: () => Task.FromResult(AvailableResult()),
                 applyPendingUpdate: () => { applied = true; return true; });
 
-            await orchestrator.CheckAndPromptOnStartupAsync();
+            var outcome = await orchestrator.CheckAndPromptOnStartupAsync();
 
+            Assert.Equal(StartupUpdateOutcome.Continue, outcome);
             Assert.False(applied);
         }
 
@@ -203,8 +223,9 @@ namespace RommPlugin.Tests.Services
                 prompts.Object,
                 checkForUpdateAsync: () => Task.FromResult(AvailableResult(withZip: false)));
 
-            await orchestrator.CheckAndPromptOnStartupAsync();
+            var outcome = await orchestrator.CheckAndPromptOnStartupAsync();
 
+            Assert.Equal(StartupUpdateOutcome.Continue, outcome);
             prompts.Verify(p => p.ConfirmUpdateNow(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
             prompts.Verify(p => p.ShowInfo(It.IsAny<string>()), Times.Never);
@@ -254,7 +275,7 @@ namespace RommPlugin.Tests.Services
                 getCurrentVersion: () => new Version(2, 0, 1),
                 cleanupUpdateDir: () => { cleaned = true; });
 
-            Assert.True(orchestrator.HandlePendingOnStartup());
+            Assert.Equal(StartupUpdateOutcome.Continue, orchestrator.HandlePendingOnStartup());
             Assert.True(cleaned);
             prompts.Verify(p => p.ConfirmUpdateNow(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
@@ -273,7 +294,7 @@ namespace RommPlugin.Tests.Services
                 getCurrentVersion: () => new Version(2, 0, 1),
                 cleanupUpdateDir: () => { cleaned = true; });
 
-            Assert.True(orchestrator.HandlePendingOnStartup());
+            Assert.Equal(StartupUpdateOutcome.Continue, orchestrator.HandlePendingOnStartup());
             Assert.True(cleaned);
             prompts.Verify(p => p.ConfirmUpdateNow(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
@@ -291,7 +312,7 @@ namespace RommPlugin.Tests.Services
                 getCurrentVersion: () => new Version(2, 0, 1),
                 cleanupUpdateDir: () => { cleaned = true; });
 
-            Assert.True(orchestrator.HandlePendingOnStartup());
+            Assert.Equal(StartupUpdateOutcome.Continue, orchestrator.HandlePendingOnStartup());
             Assert.False(cleaned);
             prompts.Verify(p => p.ConfirmUpdateNow(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
@@ -307,7 +328,7 @@ namespace RommPlugin.Tests.Services
                 getPendingVersion: () => "not-a-version",
                 getCurrentVersion: () => new Version(2, 0, 1));
 
-            Assert.True(orchestrator.HandlePendingOnStartup());
+            Assert.Equal(StartupUpdateOutcome.Continue, orchestrator.HandlePendingOnStartup());
             prompts.Verify(p => p.ConfirmUpdateNow(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Once);
         }
@@ -326,7 +347,7 @@ namespace RommPlugin.Tests.Services
                 cleanupUpdateDir: () => { cleaned = true; },
                 hasFailedMarker: () => true);
 
-            Assert.True(orchestrator.HandlePendingOnStartup());
+            Assert.Equal(StartupUpdateOutcome.Continue, orchestrator.HandlePendingOnStartup());
             Assert.True(cleaned);
             Assert.False(applied);
             prompts.Verify(p => p.ShowInfo(It.IsAny<string>()), Times.Once);
