@@ -36,6 +36,13 @@ namespace RommPlugin.Core.Services
         private CancellationTokenSource _cts;
 
         /// <summary>
+        /// When false, transient transfer failures fail immediately instead of
+        /// scheduling automatic backoff. Used by tests that need a deterministic
+        /// terminal state without waiting for the retry timer.
+        /// </summary>
+        private readonly bool _autoRetryTransient;
+
+        /// <summary>
         /// No data received for this long aborts the download as stalled.
         /// Applies per read chunk (sliding), so slow connections survive.
         /// </summary>
@@ -63,10 +70,15 @@ namespace RommPlugin.Core.Services
         /// <param name="romsPath">Local directory where downloaded ROM files are stored.</param>
         /// <param name="rommBaseUrl">Base URL of the RomM server.</param>
         /// <param name="concurrentLimit">Maximum number of simultaneous downloads. Defaults to 5.</param>
-        public DownloadQueueService(string stateFilePath, string romsPath, string rommBaseUrl, int concurrentLimit = 5)
+        /// <param name="autoRetryTransient">
+        /// When false, transient failures become terminal instead of scheduling an
+        /// automatic backoff retry. Production callers keep the default (true).
+        /// </param>
+        public DownloadQueueService(string stateFilePath, string romsPath, string rommBaseUrl, int concurrentLimit = 5, bool autoRetryTransient = true)
         {
             _stateFilePath = stateFilePath;
             _romsPath = romsPath;
+            _autoRetryTransient = autoRetryTransient;
             _semaphore = new SemaphoreSlim(concurrentLimit, concurrentLimit);
             _items = new List<DownloadItem>();
             _cts = new CancellationTokenSource();
@@ -156,7 +168,10 @@ namespace RommPlugin.Core.Services
                 // time" and a random Failed row).
                 while (_semaphore.Wait(0))
                 {
-                    var item = _items.FirstOrDefault(i => i.Status == DownloadStatus.Pending);
+                    var now = DateTime.UtcNow;
+                    var item = _items.FirstOrDefault(i =>
+                        i.Status == DownloadStatus.Pending
+                        && (!i.NextRetryAt.HasValue || i.NextRetryAt.Value <= now));
                     if (item == null)
                     {
                         _semaphore.Release();
@@ -212,7 +227,7 @@ namespace RommPlugin.Core.Services
                 catch (OperationCanceledException)
                 {
                     // User cancel deletes the .part; a stall timeout (fired from
-                    // the linked token below) keeps it for resume and fails cleanly.
+                    // the linked token below) keeps it for resume and backs off.
                     bool userCancel = false;
                     try { userCancel = item.Cts?.IsCancellationRequested == true; } catch { }
 
@@ -223,28 +238,53 @@ namespace RommPlugin.Core.Services
                         // resumes instead of restarting from zero.
                         RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': row dropped, keeping partial file for resume");
                     }
-                    else if (!userCancel)
-                    {
-                        item.Status = DownloadStatus.Failed;
-                        item.Error = "Download stalled (no data received)";
-                        ItemStateChanged?.Invoke(item);
-                    }
-                    else
+                    else if (userCancel)
                     {
                         try { if (File.Exists(item.PartFilePath)) File.Delete(item.PartFilePath); }
                         catch { }
+                    }
+                    else
+                    {
+                        // Stall timeout: transient. Keep the .part and back off.
+                        ScheduleTransientRetry(
+                            item,
+                            "Download stalled (no data received)",
+                            "Stall",
+                            null);
                     }
 
                     SaveState();
                 }
                 catch (Exception ex)
                 {
-                    // Keep the .part file: only user cancel, corrupt archives and
-                    // uninstall/clear flows delete it, so the next retry resumes
-                    // instead of restarting large downloads from zero.
-                    item.Status = DownloadStatus.Failed;
-                    item.Error = ex.Message;
-                    ItemStateChanged?.Invoke(item);
+                    var disposition = RetryPolicy.ClassifyException(ex);
+                    var code = ErrorCodeFor(ex);
+
+                    if (disposition == RetryDisposition.Permanent)
+                    {
+                        // 4xx (except 408/429): retrying the same request cannot
+                        // succeed. Keep the .part for a manual Retry.
+                        item.Status = DownloadStatus.Failed;
+                        item.Error = ex.Message;
+                        item.ErrorCode = code;
+                        item.NextRetryAt = null;
+                        RommLogger.LogError(
+                            $"[Download] Game {item.GameId} '{item.GameName}' phase=transfer code={code} path='{item.PartFilePath}' permanent failure: {ex.Message}");
+                        ItemStateChanged?.Invoke(item);
+                    }
+                    else if (disposition == RetryDisposition.CorruptArchive)
+                    {
+                        HandleCorruptDownload(item, item.PartFilePath, code, ex.Message);
+                    }
+                    else
+                    {
+                        // Transient: exponential backoff with jitter, honouring
+                        // the server's Retry-After when it sent one. The .part is
+                        // kept so the retry resumes instead of restarting.
+                        var retryAfter = (ex as RommHttpException)?.RetryAfter;
+                        ScheduleTransientRetry(item, ex.Message, code, retryAfter);
+                    }
+
                     SaveState();
                 }
                 finally
@@ -279,7 +319,28 @@ namespace RommPlugin.Core.Services
                     HttpCompletionOption.ResponseHeadersRead, ct))
                 {
                     RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': HTTP {(int)response.StatusCode} {response.StatusCode} (resuming from {existingBytes} bytes)");
-                    response.EnsureSuccessStatusCode();
+
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        var ex = new RommHttpException(
+                            (int)response.StatusCode,
+                            $"HTTP {(int)response.StatusCode} {response.StatusCode}");
+                        try
+                        {
+                            var retryAfter = response.Headers.RetryAfter;
+                            if (retryAfter != null)
+                            {
+                                ex.RetryAfter = retryAfter.Delta
+                                    ?? (retryAfter.Date.HasValue
+                                        ? retryAfter.Date.Value - DateTimeOffset.UtcNow
+                                        : (TimeSpan?)null);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                        throw ex;
+                    }
                     if (existingBytes > 0 && response.StatusCode != HttpStatusCode.PartialContent)
                     {
                         RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': server ignored Range, restarting from zero");
@@ -396,15 +457,12 @@ namespace RommPlugin.Core.Services
             // (bounded by MaxCorruptArchiveRedownloads).
             if (!DownloadArchiveDecider.IsReleasable(finalPath, isZipContent))
             {
-                RommLogger.LogError($"[Download] Game {item.GameId} '{item.GameName}': downloaded archive is unreadable (corrupt/truncated) at '{finalPath}'");
-                item.Status = DownloadStatus.Failed;
-                item.Error = RommConstants.CorruptArchiveMarker;
-                item.CompletedAt = DateTime.UtcNow;
-                item.StatusUpdatedAt = DateTime.UtcNow;
-                item.SpeedBytesPerSecond = 0;
-                item.EstimatedTimeRemaining = TimeSpan.Zero;
+                HandleCorruptDownload(
+                    item,
+                    finalPath,
+                    RommConstants.CorruptArchiveMarker,
+                    "downloaded archive is unreadable (corrupt/truncated)");
                 SaveState();
-                ItemStateChanged?.Invoke(item);
                 return;
             }
 
@@ -413,8 +471,129 @@ namespace RommPlugin.Core.Services
             item.StatusUpdatedAt = DateTime.UtcNow;
             item.SpeedBytesPerSecond = 0;
             item.EstimatedTimeRemaining = TimeSpan.Zero;
+            item.Error = null;
+            item.ErrorCode = null;
+            item.NextRetryAt = null;
+            item.RetryCount = 0;
             SaveState();
             ItemStateChanged?.Invoke(item);
+        }
+
+        /// <summary>
+        /// Handles an unreadable archive. A corrupt download is re-fetched a
+        /// bounded number of times (the counter lives on the item, persisted in
+        /// <c>download-state.json</c>); after the cap it becomes a permanent
+        /// failure so the queue can never loop forever on a broken server file.
+        /// </summary>
+        private void HandleCorruptDownload(DownloadItem item, string path, string code, string message)
+        {
+            item.CorruptArchiveAttempts++;
+            item.Error = message;
+            item.ErrorCode = code;
+            item.SpeedBytesPerSecond = 0;
+            item.EstimatedTimeRemaining = TimeSpan.Zero;
+
+            if (!string.IsNullOrEmpty(path))
+                RommArchiveHelper.DeleteFileWithRetry(path);
+
+            if (item.CorruptArchiveAttempts < RommConstants.MaxCorruptArchiveRedownloads)
+            {
+                RommLogger.LogError(
+                    $"[Download] Game {item.GameId} '{item.GameName}' phase=integrity code={code} path='{path}' {message}; " +
+                    $"re-downloading {item.CorruptArchiveAttempts}/{RommConstants.MaxCorruptArchiveRedownloads}");
+                var delay = RetryPolicy.ComputeDelay(item.CorruptArchiveAttempts, TimeSpan.FromSeconds(30));
+                ScheduleRetryTimer(item, delay);
+                item.Status = DownloadStatus.Pending;
+                item.NextRetryAt = DateTime.UtcNow + delay;
+                item.StatusUpdatedAt = DateTime.UtcNow;
+                ItemStateChanged?.Invoke(item);
+            }
+            else
+            {
+                RommLogger.LogError(
+                    $"[Download] Game {item.GameId} '{item.GameName}' phase=integrity code={code} path='{path}' " +
+                    $"archive still unreadable after {RommConstants.MaxCorruptArchiveRedownloads} download(s); giving up");
+                item.Status = DownloadStatus.Failed;
+                item.NextRetryAt = null;
+                item.StatusUpdatedAt = DateTime.UtcNow;
+                item.CompletedAt = DateTime.UtcNow;
+                ItemStateChanged?.Invoke(item);
+            }
+        }
+
+        /// <summary>
+        /// Schedules a transient retry with exponential backoff. When the item is
+        /// already past <see cref="RetryPolicy.DefaultMaxTransientAttempts"/> the
+        /// failure becomes permanent. <paramref name="retryAfter"/> (the server's
+        /// Retry-After) wins over the computed delay when it is longer.
+        /// </summary>
+        private void ScheduleTransientRetry(DownloadItem item, string message, string code, TimeSpan? retryAfter)
+        {
+            item.Error = message;
+            item.ErrorCode = code;
+            item.SpeedBytesPerSecond = 0;
+            item.EstimatedTimeRemaining = TimeSpan.Zero;
+            item.RetryCount++;
+
+            if (!_autoRetryTransient || !RetryPolicy.CanRetry(RetryDisposition.Transient, item.RetryCount))
+            {
+                item.Status = DownloadStatus.Failed;
+                item.NextRetryAt = null;
+                item.StatusUpdatedAt = DateTime.UtcNow;
+                item.CompletedAt = DateTime.UtcNow;
+                RommLogger.LogError(
+                    $"[Download] Game {item.GameId} '{item.GameName}' phase=transfer code={code} path='{item.PartFilePath}' " +
+                    $"{message}; giving up after {item.RetryCount} attempt(s)");
+                ItemStateChanged?.Invoke(item);
+                return;
+            }
+
+            var delay = RetryPolicy.ComputeDelay(item.RetryCount);
+            if (retryAfter.HasValue && retryAfter.Value > delay)
+                delay = retryAfter.Value;
+
+            RommLogger.Log(
+                $"[Download] Game {item.GameId} '{item.GameName}' phase=transfer code={code} path='{item.PartFilePath}' " +
+                $"{message}; retry {item.RetryCount}/{RetryPolicy.DefaultMaxTransientAttempts} in {delay.TotalSeconds:F0}s");
+
+            item.Status = DownloadStatus.Pending;
+            item.NextRetryAt = DateTime.UtcNow + delay;
+            item.StatusUpdatedAt = DateTime.UtcNow;
+            ScheduleRetryTimer(item, delay);
+            ItemStateChanged?.Invoke(item);
+        }
+
+        private void ScheduleRetryTimer(DownloadItem item, TimeSpan delay)
+        {
+            var wait = delay < TimeSpan.Zero ? TimeSpan.Zero : delay;
+            Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(wait);
+                }
+                catch
+                {
+                }
+
+                try { StartNext(); } catch { }
+            });
+        }
+
+        /// <summary>Stable machine-readable error code for a transfer failure.</summary>
+        private static string ErrorCodeFor(Exception ex)
+        {
+            if (ex is RommHttpException http)
+                return $"Http{http.StatusCode}";
+            if (ex is OperationCanceledException || ex is TimeoutException)
+                return "Timeout";
+            if (ex is HttpRequestException)
+                return "HttpRequest";
+            if (ex is IOException)
+                return "Io";
+            if (ex is InvalidDataException)
+                return RommConstants.CorruptArchiveMarker;
+            return "TransferFailed";
         }
 
         private void UpdateProgress(DownloadItem item)
@@ -576,6 +755,8 @@ namespace RommPlugin.Core.Services
                     // A row that succeeded must not keep the error of a previous
                     // attempt in the file (the UI showed a stale message).
                     item.Error = null;
+                    item.ErrorCode = null;
+                    item.NextRetryAt = null;
                     ItemStateChanged?.Invoke(item);
                 }
             }
@@ -593,6 +774,8 @@ namespace RommPlugin.Core.Services
                     item.Status = DownloadStatus.Failed;
                     item.StatusUpdatedAt = DateTime.UtcNow;
                     item.Error = error;
+                    item.ErrorCode = error;
+                    item.NextRetryAt = null;
                     // A failure is not a completion: leaving the old timestamp
                     // made the row look settled in the UI.
                     item.CompletedAt = null;
@@ -613,6 +796,8 @@ namespace RommPlugin.Core.Services
                 {
                     item.Status = DownloadStatus.WaitingInstall;
                     item.Error = null;
+                    item.ErrorCode = null;
+                    item.NextRetryAt = null;
                     item.RetryCount = 0;
                     // A user Retry must beat a Failed verdict already on disk;
                     // without this stamp the merge (and the UI reconcile) would
@@ -644,6 +829,8 @@ namespace RommPlugin.Core.Services
                     // stale values from the previous attempt.
                     item.Status = DownloadStatus.Pending;
                     item.Error = null;
+                    item.ErrorCode = null;
+                    item.NextRetryAt = null;
                     item.RetryCount = 0;
                     item.StatusUpdatedAt = DateTime.UtcNow;
                     item.BytesReceived = PartLength(item);
