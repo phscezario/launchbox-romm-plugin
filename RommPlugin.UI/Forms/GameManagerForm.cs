@@ -1048,10 +1048,13 @@ namespace RommPlugin.UI.Forms
 
             if (!string.IsNullOrEmpty(item.FilePath) && File.Exists(item.FilePath))
             {
-                // A corrupt zip can never succeed by reprocessing the same bytes:
-                // drop it so the retry performs a full re-download instead.
+                // A corrupt archive can never succeed by reprocessing the same
+                // bytes: drop it so the retry performs a full re-download
+                // instead. Probe tolerates the Zip64 streaming archives that
+                // .NET's ZipFile cannot open, so a 20 GB folder game is not
+                // mistaken for corrupt.
                 if (item.FilePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
-                    && !RommArchiveHelper.IsZipReadable(item.FilePath))
+                    && !ArchiveTool.Probe(item.FilePath).IsArchive)
                 {
                     RommLogger.Log($"[GameManager] Game {item.GameId} '{item.GameName}': unreadable zip, re-downloading instead of reprocessing");
                     RommArchiveHelper.DeleteFileWithRetry(item.FilePath);
@@ -1210,7 +1213,7 @@ namespace RommPlugin.UI.Forms
             if (snapshot == null) return null;
 
             var isFolderGame = InstallValidation.IsFolderGameEffective(
-                snapshot.FolderFlagValue == bool.TrueString, settings.RomsPath, snapshot.RemotePath, snapshot.FileName);
+                snapshot.FolderFlagValue == bool.TrueString, settings.RomsPath, snapshot.RemotePath, snapshot.FileName, snapshot.FileExtension);
             var installedPath = InstallValidation.ResolveInstalledPath(
                 settings.RomsPath, snapshot.RemotePath, snapshot.FileName, isFolderGame);
 
@@ -1229,6 +1232,11 @@ namespace RommPlugin.UI.Forms
                 RemotePath = snapshot.RemotePath,
                 FileName = snapshot.FileName,
                 InstalledPath = installedPath,
+                Layout = isFolderGame
+                    ? GameLayout.FolderGame.ToString()
+                    : (GameLayoutDecider.HasArchiveExtension(installedPath)
+                        ? GameLayout.RomArchive.ToString()
+                        : GameLayout.RomFile.ToString()),
                 InstalledAt = DateTime.UtcNow
             };
         }
@@ -1286,6 +1294,85 @@ namespace RommPlugin.UI.Forms
             }
 
             RefreshList();
+        }
+
+        private void BtnCleanOrphans_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                var settings = RommPluginStorage.Load();
+                if (settings == null || string.IsNullOrWhiteSpace(settings.RomsPath))
+                {
+                    using (var form = new ConfirmForm(LocaleManager.Get("cleanup.no_roms_path")))
+                        form.ShowDialog();
+                    return;
+                }
+
+                var pluginFolder = RommPaths.PluginFolder;
+                var plan = RommOrphanCleanupPlanner.Build(new OrphanCleanupOptions
+                {
+                    RomsRoot = settings.RomsPath,
+                    PluginFolder = pluginFolder,
+                    QueueItems = _queueService.Items,
+                    InstalledRecords = _installedService.GetAll(),
+                });
+
+                if (plan.TotalEntries == 0)
+                {
+                    using (var form = new ConfirmForm(LocaleManager.Get("cleanup.none")))
+                        form.ShowDialog();
+                    return;
+                }
+
+                var preview = new System.Text.StringBuilder();
+                preview.AppendLine(string.Format(
+                    LocaleManager.Get("cleanup.confirm"),
+                    plan.TotalEntries,
+                    FormatBytes(plan.TotalBytes)));
+                preview.AppendLine();
+
+                foreach (var entry in plan.Entries.OrderByDescending(x => x.Bytes).Take(15))
+                {
+                    preview.AppendLine($"[{entry.Reason}] {FormatBytes(entry.Bytes)}  {entry.Path}");
+                }
+
+                if (plan.TotalEntries > 15)
+                    preview.AppendLine($"... {plan.TotalEntries - 15} more");
+
+                using (var form = new ConfirmForm(preview.ToString()))
+                {
+                    if (form.ShowDialog() != DialogResult.OK)
+                        return;
+                }
+
+                var result = RommOrphanCleanupPlanner.Execute(
+                    plan, settings.RomsPath, pluginFolder, dryRun: false);
+
+                RommLogger.Log($"[GameManager] Orphan cleanup removed {result.TotalRemoved} path(s), {result.BytesFreed} byte(s)");
+
+                using (var form = new ConfirmForm(string.Format(
+                    LocaleManager.Get("cleanup.done"),
+                    result.TotalRemoved,
+                    FormatBytes(result.BytesFreed))))
+                    form.ShowDialog();
+
+                RefreshList();
+            }
+            catch (Exception ex)
+            {
+                RommLogger.LogException(ex);
+            }
+        }
+
+        private static string FormatBytes(long bytes)
+        {
+            if (bytes >= 1024L * 1024 * 1024)
+                return $"{bytes / (1024.0 * 1024 * 1024):F2} GB";
+            if (bytes >= 1024L * 1024)
+                return $"{bytes / (1024.0 * 1024):F1} MB";
+            if (bytes >= 1024)
+                return $"{bytes / 1024.0:F1} KB";
+            return $"{bytes} B";
         }
 
         private void ProcessUninstallAction(QueueAction action)
@@ -1426,7 +1513,7 @@ namespace RommPlugin.UI.Forms
                 if (snapshot == null) return;
 
                 var isFolderGame = InstallValidation.IsFolderGameEffective(
-                    snapshot.FolderFlagValue == bool.TrueString, settings.RomsPath, snapshot.RemotePath, snapshot.FileName);
+                    snapshot.FolderFlagValue == bool.TrueString, settings.RomsPath, snapshot.RemotePath, snapshot.FileName, snapshot.FileExtension);
                 if (isFolderGame && snapshot.FolderFlagValue != bool.TrueString)
                 {
                     // Disk evidence overrides the stale sync flag; write it back
@@ -1458,6 +1545,11 @@ namespace RommPlugin.UI.Forms
                     RemotePath = snapshot.RemotePath,
                     FileName = snapshot.FileName,
                     InstalledPath = installedPath,
+                    Layout = isFolderGame
+                        ? GameLayout.FolderGame.ToString()
+                        : (GameLayoutDecider.HasArchiveExtension(installedPath)
+                            ? GameLayout.RomArchive.ToString()
+                            : GameLayout.RomFile.ToString()),
                     InstalledAt = DateTime.UtcNow
                 });
 
@@ -1518,6 +1610,7 @@ namespace RommPlugin.UI.Forms
             btnUninstall.Text = LocaleManager.Get("gm.uninstall");
             btnUninstallAll.Text = LocaleManager.Get("gm.uninstall_all");
             btnClear.Text = LocaleManager.Get("dm.clear");
+            btnCleanOrphans.Text = LocaleManager.Get("gm.clean_orphans");
             colName.HeaderText = LocaleManager.Get("dm.col_name");
             colCategory.HeaderText = LocaleManager.Get("dm.col_category");
             colStatus.HeaderText = LocaleManager.Get("dm.col_status");

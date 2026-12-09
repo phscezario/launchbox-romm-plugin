@@ -15,6 +15,12 @@ namespace RommPlugin.Core.Services
         /// <summary>Paths removed by the cleanup pass.</summary>
         public List<string> Removed { get; } = new List<string>();
 
+        /// <summary>Paths that a dry-run would remove (never deleted).</summary>
+        public List<string> Planned { get; } = new List<string>();
+
+        /// <summary>Bytes freed (or that would be freed in a dry-run).</summary>
+        public long BytesFreed { get; set; }
+
         /// <summary>Number of removed paths.</summary>
         public int TotalRemoved => Removed.Count;
     }

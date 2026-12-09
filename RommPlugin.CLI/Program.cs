@@ -8,6 +8,7 @@ using System.Xml.Linq;
 using Newtonsoft.Json;
 using RommPlugin.Core.Constants;
 using RommPlugin.Core.Decisions;
+using RommPlugin.Core.Models;
 using RommPlugin.Core.Services;
 
 namespace RommPlugin.CLI
@@ -53,7 +54,17 @@ namespace RommPlugin.CLI
                 Console.Error.WriteLine("       RommPlugin.CLI.exe --remove-all <dataDir> [--restart <launchBoxExe>]");
                 Console.Error.WriteLine("       RommPlugin.CLI.exe --apply-update <updateDir> <pluginDir> <launchBoxExe>");
                 Console.Error.WriteLine("       RommPlugin.CLI.exe --reconcile-dry-run <pluginDir> <packageDir>");
+                Console.Error.WriteLine("       RommPlugin.CLI.exe --clean-orphans [pluginDir] [--dry-run]");
                 return 1;
+            }
+
+            if (args[0] == "--clean-orphans")
+            {
+                var dryRun = args.Contains("--dry-run");
+                var pluginDir = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--"));
+                if (string.IsNullOrWhiteSpace(pluginDir))
+                    pluginDir = AppDomain.CurrentDomain.BaseDirectory;
+                return CleanOrphans(pluginDir, dryRun);
             }
 
             if (args[0] == "--reconcile-dry-run" && args.Length >= 3)
@@ -1015,6 +1026,116 @@ namespace RommPlugin.CLI
                 Console.WriteLine($"Warning: reconcile failed: {ex.Message}");
                 LogToFile($"ApplyUpdate: reconcile failed: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// Explicit orphan cleanup. Removes staging dirs, stale .part files and
+        /// files left by Failed/Cancelled queue rows that no active install
+        /// record owns. <c>--dry-run</c> only prints the plan.
+        /// </summary>
+        static int CleanOrphans(string pluginDir, bool dryRun)
+        {
+            try
+            {
+                Console.WriteLine("=== RomM Orphan Cleanup ===");
+                LogToFile($"CleanOrphans started: pluginDir={pluginDir}, dryRun={dryRun}");
+
+                if (!Directory.Exists(pluginDir))
+                {
+                    Console.Error.WriteLine($"Plugin directory not found: {pluginDir}");
+                    return 1;
+                }
+
+                var settingsPath = Path.Combine(pluginDir, "settings.json");
+                if (!File.Exists(settingsPath))
+                {
+                    Console.Error.WriteLine($"settings.json not found: {settingsPath}");
+                    return 2;
+                }
+
+                var settings = JsonConvert.DeserializeObject<RommPluginSettings>(File.ReadAllText(settingsPath));
+                var romsPath = settings?.RomsPath;
+                if (string.IsNullOrWhiteSpace(romsPath))
+                {
+                    Console.Error.WriteLine("RomsPath is not configured in settings.json");
+                    return 3;
+                }
+
+                var items = new List<DownloadItem>();
+                var statePath = Path.Combine(pluginDir, RommConstants.DownloadStateFile);
+                if (File.Exists(statePath))
+                {
+                    try
+                    {
+                        var state = JsonConvert.DeserializeObject<DownloadState>(File.ReadAllText(statePath));
+                        if (state?.Items != null)
+                            items.AddRange(state.Items);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"Warning: could not read {RommConstants.DownloadStateFile}: {ex.Message}");
+                    }
+                }
+
+                var records = new List<InstalledGameRecord>();
+                var installedPath = Path.Combine(pluginDir, RommConstants.InstalledGamesFile);
+                if (File.Exists(installedPath))
+                {
+                    try
+                    {
+                        var file = JsonConvert.DeserializeObject<InstalledGamesFile>(File.ReadAllText(installedPath));
+                        if (file?.Games != null)
+                            records.AddRange(file.Games);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"Warning: could not read {RommConstants.InstalledGamesFile}: {ex.Message}");
+                    }
+                }
+
+                var plan = RommOrphanCleanupPlanner.Build(new OrphanCleanupOptions
+                {
+                    RomsRoot = romsPath,
+                    PluginFolder = pluginDir,
+                    QueueItems = items,
+                    InstalledRecords = records,
+                });
+
+                Console.WriteLine(plan.TotalEntries == 0
+                    ? "No orphans found."
+                    : $"{(dryRun ? "[dry-run] Would remove" : "Removing")} {plan.TotalEntries} path(s), {FormatBytes(plan.TotalBytes)}:");
+
+                foreach (var entry in plan.Entries.OrderByDescending(e => e.Bytes))
+                {
+                    Console.WriteLine($"  [{entry.Reason}] {FormatBytes(entry.Bytes),10}  {entry.Path}");
+                }
+
+                var result = RommOrphanCleanupPlanner.Execute(plan, romsPath, pluginDir, dryRun);
+
+                Console.WriteLine(dryRun
+                    ? $"[dry-run] {result.Planned.Count} path(s) would be removed ({FormatBytes(result.BytesFreed)}). Nothing was deleted."
+                    : $"Removed {result.TotalRemoved} path(s), {FormatBytes(result.BytesFreed)} freed.");
+
+                LogToFile($"CleanOrphans completed: dryRun={dryRun}, planned={plan.TotalEntries}, removed={result.TotalRemoved}, bytes={result.BytesFreed}");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Error: {ex.Message}");
+                LogToFile($"CleanOrphans error: {ex}");
+                return 99;
+            }
+        }
+
+        static string FormatBytes(long bytes)
+        {
+            if (bytes >= 1024L * 1024 * 1024)
+                return $"{bytes / (1024.0 * 1024 * 1024):F2} GB";
+            if (bytes >= 1024L * 1024)
+                return $"{bytes / (1024.0 * 1024):F1} MB";
+            if (bytes >= 1024)
+                return $"{bytes / 1024.0:F1} KB";
+            return $"{bytes} B";
         }
 
         static int ReconcileDryRun(string pluginDir, string packageDir)

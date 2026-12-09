@@ -38,6 +38,7 @@ namespace RommPlugin.UI.Forms
             this.btnUninstall = new System.Windows.Forms.Button();
             this.btnUninstallAll = new System.Windows.Forms.Button();
             this.btnClear = new System.Windows.Forms.Button();
+            this.btnCleanOrphans = new System.Windows.Forms.Button();
             this.lblSummary = new System.Windows.Forms.Label();
             ((System.ComponentModel.ISupportInitialize)(this.dgvGames)).BeginInit();
             this.pnlButtons.SuspendLayout();
@@ -151,6 +152,7 @@ namespace RommPlugin.UI.Forms
             this.pnlButtons.Controls.Add(this.btnUninstall);
             this.pnlButtons.Controls.Add(this.btnUninstallAll);
             this.pnlButtons.Controls.Add(this.btnClear);
+            this.pnlButtons.Controls.Add(this.btnCleanOrphans);
             this.pnlButtons.Dock = System.Windows.Forms.DockStyle.Bottom;
             this.pnlButtons.Location = new System.Drawing.Point(0, 430);
             this.pnlButtons.Name = "pnlButtons";
@@ -242,6 +244,20 @@ namespace RommPlugin.UI.Forms
             this.btnClear.UseVisualStyleBackColor = false;
             this.btnClear.Click += new System.EventHandler(this.BtnClear_Click);
             //
+            // btnCleanOrphans
+            //
+            this.btnCleanOrphans.Anchor = System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left;
+            this.btnCleanOrphans.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(60)))), ((int)(((byte)(60)))), ((int)(((byte)(60)))));
+            this.btnCleanOrphans.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnCleanOrphans.ForeColor = System.Drawing.Color.White;
+            this.btnCleanOrphans.Location = new System.Drawing.Point(780, 7);
+            this.btnCleanOrphans.Name = "btnCleanOrphans";
+            this.btnCleanOrphans.Size = new System.Drawing.Size(110, 35);
+            this.btnCleanOrphans.TabIndex = 7;
+            this.btnCleanOrphans.Text = "Clean Orphans";
+            this.btnCleanOrphans.UseVisualStyleBackColor = false;
+            this.btnCleanOrphans.Click += new System.EventHandler(this.BtnCleanOrphans_Click);
+            //
             // lblSummary
             //
             this.lblSummary.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(30)))), ((int)(((byte)(30)))), ((int)(((byte)(30)))));
@@ -289,6 +305,7 @@ namespace RommPlugin.UI.Forms
         private System.Windows.Forms.Button btnUninstall;
         private System.Windows.Forms.Button btnUninstallAll;
         private System.Windows.Forms.Button btnClear;
+        private System.Windows.Forms.Button btnCleanOrphans;
         private System.Windows.Forms.Label lblSummary;
     }
 }
