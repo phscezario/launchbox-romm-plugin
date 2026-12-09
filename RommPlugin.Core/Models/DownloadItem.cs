@@ -103,6 +103,31 @@ namespace RommPlugin.Core.Models
         public string Error { get; set; }
 
         /// <summary>
+        /// Gets or sets a stable machine-readable error code (e.g. <c>Http502</c>,
+        /// <c>CorruptArchive</c>, <c>ArchiveIncomplete</c>, <c>NeedsLaunchboxConfig</c>).
+        /// </summary>
+        public string ErrorCode { get; set; }
+
+        /// <summary>
+        /// Gets or sets the timestamp of the next automatic retry, or null when
+        /// none is scheduled.
+        /// </summary>
+        public DateTime? NextRetryAt { get; set; }
+
+        /// <summary>
+        /// Gets or sets the resolved install path (folder for folder games, file
+        /// for file/archive games). Persisted so registration does not have to
+        /// re-derive it from the possibly stale <c>romm_file_name</c>.
+        /// </summary>
+        public string InstalledPath { get; set; }
+
+        /// <summary>
+        /// Gets or sets the resolved layout (see <c>GameLayout</c>). Persisted for
+        /// diagnosis and for uninstall/registration decisions.
+        /// </summary>
+        public string Layout { get; set; }
+
+        /// <summary>
         /// Internal tracking field for bytes received at the last speed calculation.
         /// </summary>
         internal long _lastBytesReceived;

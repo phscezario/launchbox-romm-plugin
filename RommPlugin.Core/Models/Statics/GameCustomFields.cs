@@ -21,6 +21,12 @@
         /// <summary>Custom field indicating whether the game is a folder-based game.</summary>
         public const string IsFolderGame = "romm_isFolder_game";
 
+        /// <summary>
+        /// Custom field storing the server-side file extension (<c>fs_extension</c>).
+        /// Empty means the RomM entry is a folder; a value means it is a file.
+        /// </summary>
+        public const string FileExtension = "romm_file_extension";
+
         /// <summary>Custom field storing the timestamp of the last successful sync.</summary>
         public const string LastSyncedAt = "romm_last_synced_at";
 

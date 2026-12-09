@@ -90,6 +90,20 @@ namespace RommPlugin.Core.Constants
         /// <summary>Marker stored in DownloadItem.Error when the install failed because the zip is unreadable.</summary>
         public const string CorruptArchiveMarker = "CorruptArchive";
 
+        /// <summary>
+        /// Marker stored in DownloadItem.Error when the server produced a valid
+        /// but incomplete archive. Re-downloading the same bytes cannot fix it,
+        /// so this must not trigger an automatic re-download.
+        /// </summary>
+        public const string ArchiveIncompleteMarker = "ArchiveIncomplete";
+
+        /// <summary>
+        /// Marker stored in DownloadItem.Error when a server-side folder game was
+        /// downloaded without a <c>_launchbox.json</c>. The user must add the
+        /// config on the server; guessing an executable is not allowed.
+        /// </summary>
+        public const string NeedsConfigMarker = "NeedsLaunchboxConfig";
+
         /// <summary>Maximum automatic re-downloads for a corrupt archive before giving up as Failed.</summary>
         public const int MaxCorruptArchiveRedownloads = 3;
     }

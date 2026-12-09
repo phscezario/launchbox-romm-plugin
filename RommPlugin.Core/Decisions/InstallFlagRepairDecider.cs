@@ -34,17 +34,19 @@ namespace RommPlugin.Core.Decisions
         /// <param name="record">The installed-games record (active ones only are actionable).</param>
         /// <param name="currentAppPath">The LaunchBox game's current ApplicationPath (may be null).</param>
         /// <param name="currentInstalled">The LaunchBox game's current Installed flag.</param>
+        /// <param name="layout">Persisted layout, when known (older records have none).</param>
         public static InstallFlagRepairDecision Decide(
             InstalledGameRecord record,
             string currentAppPath,
-            bool? currentInstalled)
+            bool? currentInstalled,
+            GameLayout? layout = null)
         {
             var decision = new InstallFlagRepairDecision();
 
             if (record == null || record.UninstalledAt.HasValue)
                 return decision;
 
-            if (!InstalledPathExists(record.InstalledPath))
+            if (!InstalledPathValid(record.InstalledPath, layout))
             {
                 // Files are gone: re-queue the download. The record is left in
                 // place on purpose — the uninstall flow (and only it) owns
@@ -67,10 +69,14 @@ namespace RommPlugin.Core.Decisions
             return decision;
         }
 
-        private static bool InstalledPathExists(string installedPath)
+        private static bool InstalledPathValid(string installedPath, GameLayout? layout)
         {
             if (string.IsNullOrWhiteSpace(installedPath))
                 return false;
+
+            if (layout.HasValue)
+                return InstallValidation.IsInstalledPathValid(installedPath, layout.Value);
+
             return File.Exists(installedPath) || Directory.Exists(installedPath);
         }
     }

@@ -12,6 +12,7 @@ namespace RommPlugin.Core.Services
         public string Genre { get; set; }
         public string RemotePath { get; set; }
         public string FileName { get; set; }
+        public string FileExtension { get; set; }
         public string FolderFlagValue { get; set; }
     }
 

@@ -341,6 +341,15 @@ namespace RommPlugin.Services
 
                             serverGameIds.Add(rommGame.Id);
 
+                            // Repair stale folder flags/file extensions for games
+                            // created by older versions. RomM's has_multiple_files
+                            // is not a folder signal; fs_extension is.
+                            if (localGamesById.TryGetValue(rommGame.Id, out var layoutGame)
+                                && ReconcileGameLayout(layoutGame, rommGame))
+                            {
+                                hasChanges = true;
+                            }
+
                             var remoteHash = RommMetadataComparer.ComputeRemoteMetadataHash(rommGame);
 
                             if (localGamesById.TryGetValue(rommGame.Id, out var existingGame))
@@ -425,12 +434,13 @@ namespace RommPlugin.Services
 
                                 game.Platform = platform.Name;
 
-                                var isFolderGame = rommGame.HasMultipleFiles;
+                                var isFolderGame = GameLayoutDecider.IsServerFolderGame(rommGame.FsName, rommGame.FsExtension);
 
                                 RommGameHelpers.SetCustomField(game, GameCustomFields.GameId, rommGame.Id.ToString());
                                 RommGameHelpers.SetCustomField(game, GameCustomFields.PlatformId, rommPlatform.Id.ToString());
                                 RommGameHelpers.SetCustomField(game, GameCustomFields.RemotePath, rommGame.FsPath ?? "");
                                 RommGameHelpers.SetCustomField(game, GameCustomFields.FileName, rommGame.FsName);
+                                RommGameHelpers.SetCustomField(game, GameCustomFields.FileExtension, rommGame.FsExtension ?? "");
                                 RommGameHelpers.SetCustomField(game, GameCustomFields.IsFolderGame, isFolderGame.ToString());
 
                                 game.Installed = game.Installed != null ? game.Installed : false;
@@ -639,6 +649,50 @@ namespace RommPlugin.Services
             {
                 Interlocked.Exchange(ref _isRunning, 0);
             }
+        }
+
+        /// <summary>
+        /// Recomputes the folder flag and stored extension for an existing game
+        /// from the server metadata. Returns true when a field changed. This is
+        /// the repair pass that fixes the 121 zips wrongly stamped as folders and
+        /// the extensionless files wrongly stamped as files by older versions.
+        /// </summary>
+        private static bool ReconcileGameLayout(Unbroken.LaunchBox.Plugins.Data.IGame game, RommGame rommGame)
+        {
+            if (game == null || rommGame == null)
+                return false;
+
+            var changed = false;
+
+            var expectedFolder = GameLayoutDecider.IsServerFolderGame(rommGame.FsName, rommGame.FsExtension);
+            var currentFolder = RommGameHelpers.GetCustomField(game, GameCustomFields.IsFolderGame);
+            if (!string.Equals(currentFolder, expectedFolder.ToString(), StringComparison.OrdinalIgnoreCase))
+            {
+                RommGameHelpers.SetCustomField(game, GameCustomFields.IsFolderGame, expectedFolder.ToString());
+                RommLogger.Log($"[Repair] Game {rommGame.Id} '{rommGame.Name}': folder flag {currentFolder ?? "(null)"} -> {expectedFolder} (fs_extension='{rommGame.FsExtension}')");
+                changed = true;
+            }
+
+            var expectedExtension = rommGame.FsExtension ?? "";
+            var currentExtension = RommGameHelpers.GetCustomField(game, GameCustomFields.FileExtension);
+            if (!string.Equals(currentExtension ?? "", expectedExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                RommGameHelpers.SetCustomField(game, GameCustomFields.FileExtension, expectedExtension);
+                changed = true;
+            }
+
+            // Keep the file name in step with the server when it is missing or
+            // differs, without breaking unchanged rows.
+            var expectedName = rommGame.FsName ?? "";
+            var currentName = RommGameHelpers.GetCustomField(game, GameCustomFields.FileName);
+            if (!string.Equals(currentName ?? "", expectedName, StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(expectedName))
+            {
+                RommGameHelpers.SetCustomField(game, GameCustomFields.FileName, expectedName);
+                changed = true;
+            }
+
+            return changed;
         }
 
         /// <summary>

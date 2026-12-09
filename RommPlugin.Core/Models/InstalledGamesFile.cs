@@ -60,6 +60,12 @@ namespace RommPlugin.Core.Models
         public string InstalledPath { get; set; }
 
         /// <summary>
+        /// Gets or sets the resolved layout at install time (RomFile, RomArchive,
+        /// FolderGame). Empty for records written by older versions.
+        /// </summary>
+        public string Layout { get; set; }
+
+        /// <summary>
         /// Gets or sets the timestamp when the game was installed.
         /// </summary>
         public DateTime InstalledAt { get; set; }

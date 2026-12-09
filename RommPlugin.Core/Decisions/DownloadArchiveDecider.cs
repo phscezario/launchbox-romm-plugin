@@ -4,11 +4,13 @@ namespace RommPlugin.Core.Decisions
 {
     /// <summary>
     /// Decides whether a finished download may be released to the install pass.
-    /// A transfer whose content is a zip that cannot be opened is a
-    /// corrupt/truncated archive: releasing it as <c>WaitingInstall</c> only
-    /// fails minutes later inside the extractor, after the row has already been
-    /// shown as "Installing". It must fail immediately with the corrupt marker
-    /// so the existing delete + re-download flow takes over.
+    ///
+    /// The check must be tolerant to the Zip64 "streaming" archives RomM
+    /// generates for large folder games, which <see cref="System.IO.Compression.ZipFile"/>
+    /// cannot open but 7-Zip can. Treating those as corrupt caused multi-gigabyte
+    /// re-download loops. A file that no listed tool can read is still rejected
+    /// immediately so it never reaches the installer as "Installing".
+    ///
     /// Non-zip content (single ROM files, ISOs) is never probed here.
     /// </summary>
     public static class DownloadArchiveDecider
@@ -21,7 +23,9 @@ namespace RommPlugin.Core.Decisions
         public static bool IsReleasable(string finalPath, bool isZipContent)
         {
             if (!isZipContent) return true;
-            return RommArchiveHelper.IsZipReadable(finalPath);
+
+            var probe = ArchiveTool.Probe(finalPath);
+            return probe.IsArchive;
         }
     }
 }

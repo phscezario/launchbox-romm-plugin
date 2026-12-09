@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -197,17 +197,18 @@ namespace RommPlugin.Services
 
                             fields.TryGetValue(GameCustomFields.RemotePath, out var remotePath);
                             fields.TryGetValue(GameCustomFields.FileName, out var fileName);
+                            fields.TryGetValue(GameCustomFields.FileExtension, out var fileExtension);
+                            fields.TryGetValue(GameCustomFields.IsFolderGame, out var folderFlagValue);
 
                             if (string.IsNullOrWhiteSpace(remotePath) || string.IsNullOrWhiteSpace(fileName))
                             {
                                 RommLogger.LogError($"[RommPlugin] Game {game.Title} (ID: {item.GameId}) is missing RemotePath or FileName custom fields, skipping");
                                 SetStatus(item, DownloadStatus.Failed);
                                 item.Error = "Missing custom fields";
+                                item.ErrorCode = "MissingCustomFields";
                                 completedItems++;
                                 continue;
                             }
-
-                            var isFolderGame = !Path.HasExtension(fileName);
 
                             var localFile = Path.Combine(
                                 settings.RomsPath,
@@ -216,157 +217,142 @@ namespace RommPlugin.Services
                                 fileName
                             );
 
-                            var zipPath = localFile;
+                            // The download may have been moved to <name>.zip (server
+                            // streamed a zip) or kept as the original file.
+                            var downloadPath = ResolveDownloadedFile(localFile);
 
-                            if (!File.Exists(zipPath))
-                            {
-                                var withZip = zipPath + ".zip";
-                                if (File.Exists(withZip))
-                                    zipPath = withZip;
-                                else if (zipPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    var withoutZip = zipPath.Substring(0, zipPath.Length - 4);
-                                    if (File.Exists(withoutZip))
-                                        zipPath = withoutZip;
-                                }
-                            }
-
-                            if (!isFolderGame && File.Exists(zipPath) && Path.GetExtension(zipPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
-                            {
-                                using (var archive = ZipFile.OpenRead(zipPath))
-                                {
-                                    var entries = archive.Entries.Where(e => !string.IsNullOrWhiteSpace(e.Name)).ToList();
-                                    var hasSubdirs = entries.Any(e => e.FullName.Contains("/"));
-                                    if (hasSubdirs && entries.Count > 1)
-                                    {
-                                        isFolderGame = true;
-                                        var newFileName = Path.GetFileNameWithoutExtension(fileName);
-                                        var field = game.GetAllCustomFields().FirstOrDefault(f => f.Name == GameCustomFields.FileName);
-                                        if (field != null) field.Value = newFileName;
-                                        else
-                                        {
-                                            var newField = game.AddNewCustomField();
-                                            newField.Name = GameCustomFields.FileName;
-                                            newField.Value = newFileName;
-                                        }
-                                        fileName = newFileName;
-                                    }
-                                }
-                            }
-
-                            if (!File.Exists(zipPath) && !isFolderGame)
-                            {
-                                RommLogger.LogError($"[Install] Game {item.GameId} '{item.GameName}': ROM file not found at '{zipPath}', marking as failed");
-                                SetStatus(item, DownloadStatus.Failed);
-                                item.Error = "ROM file not found";
-                                completedItems++;
-                                continue;
-                            }
-
+                            // Canonical extraction folder (independent of the .zip
+                            // suffix), also used to detect an already-consumed archive.
                             var extractDir = Path.Combine(
-                                Path.GetDirectoryName(zipPath),
-                                Path.GetFileNameWithoutExtension(zipPath)
+                                Path.GetDirectoryName(localFile),
+                                Path.GetFileNameWithoutExtension(fileName)
                             );
 
-                            attemptZipPath = zipPath;
-                            attemptExtractDir = extractDir;
-                            attemptExtractExisted = Directory.Exists(extractDir);
+                            var folderFlag = string.Equals(folderFlagValue, bool.TrueString, StringComparison.OrdinalIgnoreCase);
+                            var serverFolderGame = GameLayoutDecider.IsServerFolderGame(fileName, fileExtension)
+                                || (string.IsNullOrWhiteSpace(fileExtension) && folderFlag && !Path.HasExtension(fileName));
 
-                            if (isFolderGame)
+                            if (downloadPath == null)
                             {
-                                // The archive must be a real file: when only the folder
-                                // exists (incomplete download), opening it as a zip
-                                // throws access-denied noise. Fail fast instead.
-                                if (!File.Exists(zipPath))
+                                // An earlier pass may have extracted the archive and
+                                // never committed the status. Complete it instead of
+                                // asking the user to delete a valid folder.
+                                if (InstallValidation.IsFolderInstallValid(extractDir))
                                 {
-                                    // Unless the folder is already a finished install:
-                                    // an earlier pass may have extracted it and never
-                                    // got its status committed (a refused trigger, or a
-                                    // state file clobbered before the write landed).
-                                    // Failing here told the user to delete the very
-                                    // folder that is installed, which is why the game
-                                    // stayed stuck on "Installing" forever.
-                                    if (InstallValidation.IsFolderInstallValid(extractDir))
-                                    {
-                                        RommLogger.Log($"[Install] Game {item.GameId} '{item.GameName}': archive already consumed, folder is complete at '{extractDir}'; completing the install");
+                                    RommLogger.Log($"[Install] Game {item.GameId} '{item.GameName}': archive already consumed, folder is complete at '{extractDir}'; completing the install");
 
-                                        var completeJsonPath = Path.Combine(extractDir, RommConstants.LaunchboxConfigFile);
-                                        if (File.Exists(completeJsonPath))
-                                        {
-                                            ConfigureLaunchBoxGame(game, extractDir, completeJsonPath);
-                                        }
+                                    var completeJsonPath = Path.Combine(extractDir, RommConstants.LaunchboxConfigFile);
+                                    ConfigureLaunchBoxGame(game, extractDir, completeJsonPath);
+                                    game.Installed = true;
 
-                                        localFile = extractDir;
-                                        game.Installed = true;
-                                        SetStatus(item, DownloadStatus.Installed);
-                                        item.CompletedAt = DateTime.UtcNow;
-                                        completedItems++;
-                                        continue;
-                                    }
-
-                                    RommLogger.LogError($"[Install] Game {item.GameId} '{item.GameName}': archive not found at '{zipPath}' (incomplete download?). Delete the game folder, requeue the download and retry.");
-                                    SetStatus(item, DownloadStatus.Failed);
-                                    item.Error = "Archive missing - delete folder and requeue download";
+                                    item.Layout = GameLayout.FolderGame.ToString();
+                                    item.InstalledPath = extractDir;
+                                    item.Error = null;
+                                    item.ErrorCode = null;
+                                    item.NextRetryAt = null;
+                                    SetStatus(item, DownloadStatus.Installed);
+                                    item.CompletedAt = DateTime.UtcNow;
                                     completedItems++;
                                     continue;
                                 }
 
-                                UnzipAndDelete(zipPath, extractDir);
+                                RommLogger.LogError($"[Install] Game {item.GameId} '{item.GameName}': ROM file not found at '{localFile}' (incomplete download?)");
+                                SetStatus(item, DownloadStatus.Failed);
+                                item.Error = "ROM file not found";
+                                item.ErrorCode = "FileNotFound";
+                                completedItems++;
+                                continue;
+                            }
+
+                            attemptZipPath = downloadPath;
+                            attemptExtractDir = extractDir;
+                            attemptExtractExisted = Directory.Exists(extractDir);
+
+                            // Content decides what to do. Only archives carrying
+                            // _launchbox.json are unpacked/configured; everything
+                            // else is kept exactly as downloaded (never flattened).
+                            var probe = ArchiveTool.Probe(downloadPath);
+                            var isZip = downloadPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || probe.IsArchive;
+
+                            var layout = GameLayoutDecider.Decide(
+                                isZip,
+                                probe.HasLaunchboxConfig,
+                                serverFolderGame,
+                                fileName);
+
+                            RommLogger.Log($"[Install] Game {item.GameId} '{item.GameName}': layout={layout} zip={isZip} config={probe.HasLaunchboxConfig} entries={probe.EntryCount} path='{downloadPath}'");
+
+                            if (layout == GameLayout.NeedsConfig)
+                            {
+                                RommLogger.LogError($"[Install] Game {item.GameId} '{item.GameName}': server folder game has no {RommConstants.LaunchboxConfigFile}; add it on the server and retry");
+                                SetStatus(item, DownloadStatus.Failed);
+                                item.Error = RommConstants.NeedsConfigMarker;
+                                item.ErrorCode = RommConstants.NeedsConfigMarker;
+                                item.Layout = GameLayout.NeedsConfig.ToString();
+                                item.InstalledPath = null;
+                                completedItems++;
+                                continue;
+                            }
+
+                            var installedPath = downloadPath;
+
+                            if (layout == GameLayout.FolderGame)
+                            {
+                                if (!ArchiveTool.TryExtractGameFolder(downloadPath, extractDir, out var extractError))
+                                {
+                                    throw new ArchiveIncompleteException(
+                                        $"extraction failed: {extractError}");
+                                }
+
                                 // Only set once the staging→destination move
                                 // succeeded: from here on the folder is ours.
                                 attemptPublishedExtractDir = true;
 
                                 var jsonPath = Path.Combine(extractDir, RommConstants.LaunchboxConfigFile);
-
-                                if (File.Exists(jsonPath))
+                                if (!File.Exists(jsonPath))
                                 {
-                                    ConfigureLaunchBoxGame(game, extractDir, jsonPath);
+                                    throw new ArchiveIncompleteException(
+                                        $"{RommConstants.LaunchboxConfigFile} missing after extraction");
                                 }
 
-                                localFile = extractDir;
+                                ConfigureLaunchBoxGame(game, extractDir, jsonPath);
+
+                                if (!IsApplicationPathValid(game.ApplicationPath))
+                                {
+                                    throw new ArchiveIncompleteException(
+                                        $"{RommConstants.LaunchboxConfigFile} points to a missing executable: '{game.ApplicationPath}'");
+                                }
+
+                                installedPath = extractDir;
+                                game.Installed = InstallValidation.IsFolderInstallValid(installedPath);
+
+                                if (!RommArchiveHelper.DeleteFileWithRetry(downloadPath))
+                                {
+                                    RommLogger.LogError($"[Install] Extracted '{extractDir}' but could not delete source archive '{downloadPath}' (locked?). Delete it manually when possible.");
+                                }
                             }
                             else
                             {
-                                UnzipAndFlatten(zipPath);
-
-                                if (!File.Exists(localFile) && Directory.Exists(extractDir))
-                                {
-                                    localFile = extractDir;
-
-                                    var jsonPath = Path.Combine(extractDir, RommConstants.LaunchboxConfigFile);
-                                    if (File.Exists(jsonPath))
-                                    {
-                                        ConfigureLaunchBoxGame(game, extractDir, jsonPath);
-                                    }
-                                }
-                                else if (!File.Exists(localFile) && !Directory.Exists(localFile))
-                                {
-                                    var zipVariant = localFile + ".zip";
-                                    if (File.Exists(zipVariant))
-                                    {
-                                        localFile = zipVariant;
-                                    }
-                                    else
-                                    {
-                                        var parentDir = Path.GetDirectoryName(zipPath);
-                                        if (Directory.Exists(parentDir))
-                                        {
-                                            var extracted = Directory.GetFiles(parentDir)
-                                                .Where(f => f != zipPath && !f.EndsWith(".json"))
-                                                .FirstOrDefault();
-                                            if (extracted != null)
-                                            {
-                                                localFile = extracted;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                game.ApplicationPath = File.Exists(localFile) ? localFile : (Directory.Exists(localFile) ? localFile : null);
+                                // No _launchbox.json: keep the downloaded bytes
+                                // exactly as they are (zip or ROM file). This is
+                                // the rule that prevents flattening arcade/PS1
+                                // archives and producing false installs.
+                                game.ApplicationPath = downloadPath;
+                                installedPath = downloadPath;
+                                game.Installed = InstallValidation.IsFileInstallValid(installedPath);
                             }
 
-                            game.Installed = isFolderGame ? Directory.Exists(localFile) : File.Exists(localFile);
+                            if (game.Installed != true)
+                            {
+                                throw new ArchiveIncompleteException(
+                                    $"installed path is not valid after install: '{installedPath}'");
+                            }
 
+                            item.Layout = layout.ToString();
+                            item.InstalledPath = installedPath;
+                            item.Error = null;
+                            item.ErrorCode = null;
+                            item.NextRetryAt = null;
                             SetStatus(item, DownloadStatus.Installed);
                             item.CompletedAt = DateTime.UtcNow;
                             completedItems++;
@@ -379,7 +365,28 @@ namespace RommPlugin.Services
                             // on disk: flagging it as uninstalled is how a valid
                             // install used to vanish. The installed-games record
                             // (and its repair pass) owns that flag.
-                            if (ex is InvalidDataException)
+                            if (ex is ArchiveIncompleteException)
+                            {
+                                RommLogger.LogError($"{context} server archive is incomplete/invalid: {ex.Message}. Not re-downloading automatically.");
+                                RommOrphanCleanupService.CleanInstallAttempt(
+                                    settings.RomsPath,
+                                    item.GameId,
+                                    item.GameName,
+                                    null,
+                                    attemptExtractDir,
+                                    InstallFailureCleanup.ShouldDeleteExtractDir(attemptExtractExisted, attemptPublishedExtractDir),
+                                    null,
+                                    // The bytes are unusable; keep them would waste
+                                    // gigabytes. A manual Retry downloads again.
+                                    attemptZipPath,
+                                    true);
+                                SetStatus(item, DownloadStatus.Failed);
+                                item.Error = RommConstants.ArchiveIncompleteMarker;
+                                item.ErrorCode = RommConstants.ArchiveIncompleteMarker;
+                                item.NextRetryAt = null;
+                                item.InstalledPath = null;
+                            }
+                            else if (ex is InvalidDataException)
                             {
                                 RommLogger.LogError($"{context} archive is unreadable (corrupt/truncated): {ex.Message}");
                                 RommOrphanCleanupService.CleanInstallAttempt(
@@ -394,6 +401,8 @@ namespace RommPlugin.Services
                                     true);
                                 SetStatus(item, DownloadStatus.Failed);
                                 item.Error = RommConstants.CorruptArchiveMarker;
+                                item.ErrorCode = RommConstants.CorruptArchiveMarker;
+                                item.InstalledPath = null;
                             }
                             else
                             {
@@ -413,6 +422,8 @@ namespace RommPlugin.Services
                                     false);
                                 SetStatus(item, DownloadStatus.Failed);
                                 item.Error = ex.Message;
+                                item.ErrorCode = "InstallFailed";
+                                item.InstalledPath = null;
                             }
                         }
                     }
@@ -682,6 +693,53 @@ namespace RommPlugin.Services
 
 
         /// <summary>
+        /// Resolves the file the download actually produced. RomM may stream a
+        /// zip even when the game name has no extension, so the downloader moves
+        /// it to <c>&lt;name&gt;.zip</c>; the reverse is tolerated for older rows.
+        /// </summary>
+        private static string ResolveDownloadedFile(string localFile)
+        {
+            if (string.IsNullOrWhiteSpace(localFile))
+                return null;
+
+            if (File.Exists(localFile))
+                return localFile;
+
+            var withZip = localFile + ".zip";
+            if (File.Exists(withZip))
+                return withZip;
+
+            if (localFile.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                var withoutZip = localFile.Substring(0, localFile.Length - 4);
+                if (File.Exists(withoutZip))
+                    return withoutZip;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// True when the configured application path exists on disk. Used to
+        /// reject an install whose <c>_launchbox.json</c> points at a missing
+        /// executable instead of flagging the game as installed.
+        /// </summary>
+        private static bool IsApplicationPathValid(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                return false;
+
+            try
+            {
+                return File.Exists(path) || Directory.Exists(path);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
         /// True when an additional application was created by this plugin, which
         /// always prefixes its entries. Keeps DLC routing from mutating entries
         /// the user (or another tool) added to the same game.
@@ -692,199 +750,5 @@ namespace RommPlugin.Services
                 && name.StartsWith(RommConstants.PlatformPrefix, StringComparison.Ordinal);
         }
 
-        private void UnzipAndDelete(string zipPath, string extractDir)
-        {
-            var rootFolder = Path.GetFileNameWithoutExtension(zipPath);
-
-            // Fail fast when the destination is not writable instead of dying
-            // gigabytes into the extraction.
-            var parentDir = Path.GetDirectoryName(Path.GetFullPath(extractDir));
-            if (!string.IsNullOrEmpty(parentDir))
-                RommArchiveHelper.EnsureWritableDirectory(parentDir);
-
-            // Extract into staging first so a mid-extraction failure never leaves
-            // a partial folder behind; publish with an atomic move on success.
-            var stagingDir = extractDir + "._tmp_" + Guid.NewGuid().ToString("N");
-
-            try
-            {
-                using (var archive = ZipFile.OpenRead(zipPath))
-                {
-                    var entryList = archive.Entries.ToList();
-
-                    foreach (var entry in entryList)
-                    {
-                        if (string.IsNullOrWhiteSpace(entry.Name))
-                        {
-                            continue;
-                        }
-
-                        var parts = entry.FullName
-                            .Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries)
-                            .SkipWhile(p => p != rootFolder)
-                            .Skip(1)
-                            .ToArray();
-
-                        if (parts.Length == 0)
-                        {
-                            parts = entry.FullName
-                                .Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries)
-                                .ToArray();
-                        }
-
-                        var relativePath = Path.Combine(parts);
-                        var destinationPath = Path.Combine(stagingDir, relativePath);
-
-                        Directory.CreateDirectory(Path.GetDirectoryName(destinationPath));
-
-                        // Transient locks (antivirus/indexer grabbing new files)
-                        // must slow extraction down, not kill a multi-GB run.
-                        var entryAttempts = 0;
-                        while (true)
-                        {
-                            try
-                            {
-                                entry.ExtractToFile(destinationPath, true);
-                                break;
-                            }
-                            catch (IOException) when (entryAttempts < 2)
-                            {
-                                entryAttempts++;
-                                Thread.Sleep(500);
-                            }
-                            catch (UnauthorizedAccessException) when (entryAttempts < 2)
-                            {
-                                entryAttempts++;
-                                Thread.Sleep(500);
-                            }
-                        }
-                    }
-                }
-
-                if (Directory.Exists(extractDir))
-                {
-                    // Replace the leftover folder from a previous (failed)
-                    // attempt. Safe now that install runs are single-flight
-                    // (InstallProcessLock): no other run can own this folder.
-                    if (!RommArchiveHelper.DeleteDirectoryRobust(extractDir))
-                        throw new IOException($"Could not clear existing folder '{extractDir}' (locked?). Close other programs and retry.");
-                }
-
-                Directory.Move(stagingDir, extractDir);
-
-                if (!RommArchiveHelper.DeleteFileWithRetry(zipPath))
-                {
-                    // Extraction already succeeded: a locked zip must not fail
-                    // the whole install. It can be removed manually later.
-                    RommLogger.LogError($"[Install] Extracted '{extractDir}' but could not delete source archive '{zipPath}' (locked?). Delete it manually when possible.");
-                }
-            }
-            catch
-            {
-                RommArchiveHelper.DeleteDirectoryRobust(stagingDir);
-                throw;
-            }
-        }
-
-        private void UnzipAndFlatten(string zipPath)
-        {
-            if (!File.Exists(zipPath) || !Path.GetExtension(zipPath).Equals(".zip", StringComparison.OrdinalIgnoreCase))
-            {
-                return;
-            }
-
-            var parentDir = Path.GetDirectoryName(Path.GetFullPath(zipPath));
-            if (!string.IsNullOrEmpty(parentDir))
-                RommArchiveHelper.EnsureWritableDirectory(parentDir);
-
-            var tempExtract = Path.Combine(
-                Path.GetDirectoryName(zipPath),
-                $"_temp_{Guid.NewGuid():N}"
-            );
-
-            if (Directory.Exists(tempExtract))
-            {
-                Directory.Delete(tempExtract, true);
-            }
-
-            Directory.CreateDirectory(tempExtract);
-
-            // Every file copied out of temp is tracked so a failure between the
-            // copy and the zip deletion leaves no orphans behind.
-            var copiedFiles = new List<string>();
-
-            try
-            {
-                ZipFile.ExtractToDirectory(zipPath, tempExtract);
-
-                var allFiles = Directory.GetFiles(tempExtract, "*", SearchOption.AllDirectories);
-
-                if (allFiles.Length > 1)
-                {
-                    var gameName = Path.GetFileNameWithoutExtension(zipPath);
-
-                    foreach (var file in allFiles)
-                    {
-                        var rel = file.Substring(tempExtract.Length + 1);
-                        var idx = rel.IndexOf(gameName, StringComparison.OrdinalIgnoreCase);
-                        if (idx >= 0)
-                        {
-                            rel = rel.Substring(idx + gameName.Length).TrimStart(Path.DirectorySeparatorChar, '/');
-                        }
-                        else if (rel.StartsWith("roms" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
-                                 rel.StartsWith("roms/", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var parts = rel.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
-                            if (parts.Length >= 3)
-                                rel = string.Join(Path.DirectorySeparatorChar.ToString(), parts.Skip(2));
-                        }
-
-                        var dest = Path.Combine(Path.GetDirectoryName(zipPath), rel);
-                        RommArchiveHelper.CopyFileRobust(file, dest);
-                        copiedFiles.Add(dest);
-                    }
-
-                    if (!RommArchiveHelper.DeleteFileWithRetry(zipPath))
-                    {
-                        throw new IOException($"Could not delete source archive after extraction: {zipPath}");
-                    }
-                }
-                else if (allFiles.Length == 1)
-                {
-                    var innerFile = allFiles[0];
-                    var innerExt = Path.GetExtension(innerFile).ToLowerInvariant();
-
-                    if (innerExt == ".zip")
-                    {
-                        RommArchiveHelper.CopyFileRobust(innerFile, zipPath);
-                    }
-                    else
-                    {
-                        var targetPath = Path.Combine(
-                            Path.GetDirectoryName(zipPath),
-                            Path.GetFileName(innerFile)
-                        );
-                        RommArchiveHelper.CopyFileRobust(innerFile, targetPath);
-                        copiedFiles.Add(targetPath);
-                        if (!RommArchiveHelper.DeleteFileWithRetry(zipPath))
-                        {
-                            throw new IOException($"Could not delete source archive after extraction: {zipPath}");
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                foreach (var copied in copiedFiles)
-                {
-                    RommArchiveHelper.DeleteFileWithRetry(copied, 1, 0);
-                }
-                throw;
-            }
-            finally
-            {
-                RommArchiveHelper.DeleteDirectoryRobust(tempExtract);
-            }
-        }
     }
 }
