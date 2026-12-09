@@ -10,6 +10,7 @@ The Game Manager (`RommPlugin.UI/Forms/GameManagerForm.cs`) is the dialog that t
 | `Cancel` / `Cancel All` | Cancels active or pending downloads. |
 | `Uninstall` / `Uninstall All` | Deletes the game files, clears LaunchBox metadata, and marks the record uninstalled. Leftover staging artifacts of that game are cleaned up automatically. |
 | `Clear` | **Always enabled.** Clears completed/failed/cancelled queue entries, purges uninstalled records, and runs the full orphan sweep (below). No confirmation dialog: it only removes plugin-owned leftovers, never user data. |
+| `Clean Orphans` | Explicit orphan cleanup with preview and confirmation. Besides the conservative patterns, it removes files left by `Failed`/`Cancelled` queue rows that no active install record owns (for example a 20+ GB archive from a failed install). Also available as the **RomM: Clean Orphans** menu item and `RommPlugin.CLI.exe --clean-orphans`. |
 
 ## Installed-flags repair (automatic on startup and on open)
 
@@ -17,9 +18,11 @@ Records are reconciled with the LaunchBox-side fields (`ApplicationPath` / `Inst
 
 - record active and files present on disk, but LaunchBox fields wrong or empty → fields are rewritten from the record (silent, logged as `[Repair]`);
 - record active but files gone from disk → the game is re-queued for download using the record's own location data;
+- game without an active record whose resolved path is valid → LaunchBox fields are repaired and the record is adopted;
+- game without an active record whose `ApplicationPath`/`Installed` point at missing content → the stale flags are cleared (`Installed = false`, `ApplicationPath = null`), never left as a phantom install;
 - game no longer in LaunchBox → logged and skipped.
 
-This heals "phantom installs" (records marked installed whose install actually failed before the LaunchBox fields were written).
+Validation is layout-aware: a `FolderGame` record is valid only when the folder contains `_launchbox.json`; `RomFile`/`RomArchive` records require a non-empty file.
 
 ## Orphan cleanup
 
@@ -44,27 +47,57 @@ Runs on **every install** (success and failure paths in `RommProcessInstallUnins
 
 Game folders and ROMs without an owner are never deleted automatically.
 
-### Safety rules (both modes)
+### Explicit mode (Clean Orphans / menu / CLI)
+
+`RommOrphanCleanupPlanner` (`RommPlugin.Core/Services/RommOrphanCleanupPlanner.cs`) builds a plan first and only then removes. It is exposed as:
+
+- the **Clean Orphans** button in the Game Manager,
+- the **RomM: Clean Orphans** LaunchBox menu item,
+- `RommPlugin.CLI.exe --clean-orphans <pluginDir> [--dry-run]`.
+
+In addition to the conservative patterns from `CleanFull()`, it treats files belonging to `Failed`/`Cancelled` queue rows as orphans: the row's `FilePath`, `InstalledPath` and `PartFilePath`. Active transfers (`Pending`, `Downloading`, `Paused`), rows waiting for install/uninstall, and every path referenced by an active installed-games record are protected. The preview shows reason, size and path; then a confirmation is required.
+
+### Safety rules (all modes)
 
 - Everything is contained under the ROMs root (`RommArchiveHelper.IsUnderRoot`) — cleanup can never escape it.
-- A file that belongs to another game (`InstalledPath`/`FilePath`) is never touched.
+- A file that belongs to another game or to an active install record (`InstalledPath`/`FilePath`) is never touched.
+- `--dry-run` only lists (`Planned`) and never deletes.
 - Every pass logs what it removed (`[Cleanup] ... removed N leftover(s): ...`).
 
-## Corrupt archives
+## Corrupt vs incomplete archives
 
-A truncated download produces a zip whose central directory cannot be read (`InvalidDataException: End of Central Directory record could not be found`). Reprocessing the same bytes can never succeed, so:
+A truncated download produces a zip whose listing cannot be read. Reprocessing
+the same bytes can never succeed, so:
 
-1. The unreadable zip is deleted together with the attempt's leftovers.
-2. The item goes back to `Pending` for an automatic re-download, up to `MaxCorruptArchiveRedownloads` (`3`, see `RommPlugin.Core/Constants/RommConstants.cs`).
-3. After the cap, the item is marked `Failed` with the message `Archive corrupt after 3 downloads`.
-4. Manual retries follow the same rule (`GameManagerForm.RetrySmart`): an unreadable local `.zip` is discarded and re-downloaded instead of reprocessed.
+1. The integrity gate (`DownloadArchiveDecider` → `ArchiveTool.Probe`) rejects the
+   file **before** it reaches the install pass. Probing prefers LaunchBox's 7-Zip,
+   because .NET `ZipFile` cannot open the Zip64 streaming archives RomM produces
+   for large folder games; a 22 GB folder game is no longer mistaken for corrupt.
+2. The counter (`CorruptArchiveAttempts`, persisted) is incremented at this gate
+   and capped by `MaxCorruptArchiveRedownloads` (`3`). Below the cap the item goes
+   back to `Pending` with a backoff (`NextRetryAt`); after the cap it becomes
+   `Failed` so the queue cannot loop forever.
+3. Manual retries follow the same rule (`GameManagerForm.RetrySmart`): an
+   unreadable local `.zip` is discarded and re-downloaded instead of reprocessed.
 
-The failure is logged with game context (`GameId`, title, zip path), e.g. `[Install] Game 1110 '...' zip='...': archive is unreadable (corrupt/truncated)`.
+`ArchiveIncomplete` is different: the archive is readable/valid but its contents
+are missing or invalid (for example a server-side truncated Zip64 stream where
+`_launchbox.json` is unreadable, or the config points at a missing executable).
+Re-downloading the same bytes cannot fix it, so it is **not** retried
+automatically; the unusable file is removed and the task waits for a manual Retry.
+
+Failures are logged as `ERROR` with game id, phase, code and path, e.g.
+`[Download] Game 1110 '...' phase=integrity code=CorruptArchive path='...'`.
 
 ## Atomic extraction
 
-- Folder games (`UnzipAndDelete`) extract into a `<target>._tmp_<guid>` staging dir and are published with an atomic `Directory.Move` on success; the staging dir is removed on failure.
-- Single-file games (`UnzipAndFlatten`) track every copied file and remove them if anything fails before the source zip is deleted. Zip deletion retries a few times to survive transient antivirus/Explorer locks.
+- Folder games (`ArchiveTool.TryExtractGameFolder`) extract with 7-Zip into a
+  `<target>._tmp_<guid>` staging dir, locate the shallowest `_launchbox.json`,
+  and publish only that game folder with an atomic `Directory.Move`.
+- Only archives containing `_launchbox.json` are extracted. Everything else is
+  kept as downloaded and `ApplicationPath` points at the file (`RomFile`) or zip
+  (`RomArchive`); `UnzipAndFlatten` no longer exists.
+- Zip deletion retries a few times to survive transient antivirus/Explorer locks.
 
 ## Related files
 
@@ -72,4 +105,7 @@ The failure is logged with game context (`GameId`, title, zip path), e.g. `[Inst
 |------|---------|
 | `download-state.json` | Queue state (statuses: `Pending`, `Downloading`, `WaitingInstall`, `Installed`, `Failed`, `Cancelled`, `Completed`, `WaitingUninstall`) |
 | `installed-games.json` | Installed-games registry (source of truth for the installed list) |
-| `CorruptArchiveAttempts` | Per-item counter of corrupt-archive re-downloads (reset on fresh enqueue) |
+| `CorruptArchiveAttempts` | Per-item counter of corrupt-archive re-downloads (incremented at the integrity gate, reset on fresh enqueue) |
+| `RetryCount` / `NextRetryAt` | Transient retry counter and scheduled backoff timestamp (persisted) |
+| `ErrorCode` | Stable machine-readable failure code (see [Architecture](architecture.md#downloadinstall-error-codes)) |
+| `InstalledPath` / `Layout` | Resolved install path and layout (`FolderGame`, `RomArchive`, `RomFile`, `NeedsConfig`), persisted on the queue item and the installed record |

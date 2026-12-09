@@ -65,6 +65,12 @@ RommPlugin.Tests/
     ├── RommConnectionTesterTests.cs
     ├── RommSyncServiceStatsTests.cs
     ├── InstalledGamesServiceTests.cs
+    ├── DownloadQueueServiceRemoveTests.cs
+    ├── InstallValidationTests.cs
+    ├── GameLayoutDeciderTests.cs
+    ├── RetryPolicyTests.cs
+    ├── OrphanCleanupTests.cs
+    ├── OrphanCleanupPlannerTests.cs
     └── LocaleManagerTests.cs
 ```
 

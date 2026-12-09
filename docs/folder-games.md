@@ -7,6 +7,33 @@ DLC content itself is the emulator's job; the plugin only wires how
 entries launch. On uninstall, DLC entries are removed along with the
 config-listed ones, even after the `_DLCs` folder is gone.
 
+## `_launchbox.json` is mandatory for folder games
+
+The plugin only extracts and configures a downloaded game when the downloaded
+content contains `_launchbox.json`:
+
+- **With config** (`FolderGame`): the archive is extracted with 7-Zip (bundled
+  with LaunchBox at `ThirdParty\7-Zip\7z.exe`; .NET `ZipFile` cannot read the
+  Zip64 streaming archives RomM produces for large folders). The folder that
+  contains the config is published as the install path and the LaunchBox entry is
+  configured from it.
+- **Without config**: the file/archive is kept exactly as downloaded and
+  `ApplicationPath` points at it (`RomFile`/`RomArchive`). Nothing is flattened,
+  renamed or guessed.
+- **Server folder without config** (`NeedsConfig`): the install fails with the
+  `NeedsLaunchboxConfig` code. Add `_launchbox.json` to the game on the server and
+  retry; the plugin will not invent an executable.
+
+Folder-ness is derived from the server's `fs_extension`/`fs_name` (no extension
+= folder), never from `has_multiple_files`. RomM reports that flag as `true` for
+ordinary single-zip games (PS1, Saturn, arcade), which older plugin versions
+mistook for folder games and unzipped.
+
+Corrupt versus incomplete archives are distinct: a truncated download is
+`CorruptArchive` (bounded re-download), while a valid archive whose contents are
+incomplete (for example a server-side truncated Zip64 stream) is
+`ArchiveIncomplete` and is **not** re-downloaded automatically.
+
 ## Fields
 
 | Field | Type | Default | Description |
