@@ -7,6 +7,9 @@ using System.Linq;
 using System.Xml.Linq;
 using Newtonsoft.Json;
 using RommPlugin.Core.Constants;
+using RommPlugin.Core.Decisions;
+using RommPlugin.Core.Helpers;
+using RommPlugin.Core.Models;
 using RommPlugin.Core.Services;
 
 namespace RommPlugin.CLI
@@ -52,7 +55,37 @@ namespace RommPlugin.CLI
                 Console.Error.WriteLine("       RommPlugin.CLI.exe --remove-all <dataDir> [--restart <launchBoxExe>]");
                 Console.Error.WriteLine("       RommPlugin.CLI.exe --apply-update <updateDir> <pluginDir> <launchBoxExe>");
                 Console.Error.WriteLine("       RommPlugin.CLI.exe --reconcile-dry-run <pluginDir> <packageDir>");
+                Console.Error.WriteLine("       RommPlugin.CLI.exe --clean-orphans [pluginDir] [--dry-run]");
+                Console.Error.WriteLine("       RommPlugin.CLI.exe --repair-wrappers [pluginDir] [--dry-run]");
+                Console.Error.WriteLine("       RommPlugin.CLI.exe --fix-installations [pluginDir] [--dry-run]");
                 return 1;
+            }
+
+            if (args[0] == "--fix-installations")
+            {
+                var dryRun = args.Contains("--dry-run");
+                var pluginDir = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--"));
+                if (string.IsNullOrWhiteSpace(pluginDir))
+                    pluginDir = AppDomain.CurrentDomain.BaseDirectory;
+                return FixInstallations(pluginDir, dryRun);
+            }
+
+            if (args[0] == "--clean-orphans")
+            {
+                var dryRun = args.Contains("--dry-run");
+                var pluginDir = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--"));
+                if (string.IsNullOrWhiteSpace(pluginDir))
+                    pluginDir = AppDomain.CurrentDomain.BaseDirectory;
+                return CleanOrphans(pluginDir, dryRun);
+            }
+
+            if (args[0] == "--repair-wrappers")
+            {
+                var dryRun = args.Contains("--dry-run");
+                var pluginDir = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--"));
+                if (string.IsNullOrWhiteSpace(pluginDir))
+                    pluginDir = AppDomain.CurrentDomain.BaseDirectory;
+                return RepairWrappers(pluginDir, dryRun);
             }
 
             if (args[0] == "--reconcile-dry-run" && args.Length >= 3)
@@ -130,12 +163,8 @@ namespace RommPlugin.CLI
                 changed |= FixCategories(root, request.AllCategories);
                 changed |= FixPlatforms(root, request.CategoryPlatforms);
                 changed |= DeduplicatePlatforms(root);
-                changed |= EnsurePlaylists(dataDir, request.CategoriesWithGames, request.CategoryPlatforms, root);
-                changed |= FixPlaylistLinks(root, request.CategoriesWithGames);
                 changed |= RemoveOrphans(root, request.CategoriesWithGames);
-                changed |= RemoveOrphanPlaylistLinks(root, request.CategoriesWithGames);
-                changed |= RemoveOrphanPlaylists(dataDir, request.CategoriesWithGames);
-                ValidatePlaylistFiles(dataDir, root);
+                changed |= RemoveLegacyInstalledPlaylists(dataDir, root);
 
                 if (changed)
                 {
@@ -503,103 +532,6 @@ namespace RommPlugin.CLI
             return changed;
         }
 
-        static bool FixPlaylistLinks(XElement root, List<string> categoriesWithGames)
-        {
-            var playlistsDir = Path.Combine(
-                Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "Data")),
-                "Playlists"
-            );
-            var changed = false;
-
-            foreach (var category in categoriesWithGames)
-            {
-                var shortCategory = category.Substring(RommConstants.PlatformPrefix.Length);
-                var playlistFileName = $"{RommConstants.PlaylistPrefix}{shortCategory} Installed.xml";
-                var playlistFilePath = Path.Combine(playlistsDir, playlistFileName);
-
-                if (!File.Exists(playlistFilePath))
-                    continue;
-
-                var playlistDoc = XDocument.Load(playlistFilePath);
-                var playlistId = (string)playlistDoc.Root?.Element("Playlist")?.Element("PlaylistId");
-                if (string.IsNullOrEmpty(playlistId))
-                    continue;
-
-                var existing = root.Elements("Parent")
-                    .Where(p => (string)p.Element("PlaylistId") == playlistId)
-                    .ToList();
-
-                if (existing.Count > 1)
-                {
-                    var best = existing
-                        .OrderByDescending(e => !string.IsNullOrEmpty((string)e.Element("ParentPlatformCategoryName")))
-                        .First();
-
-                    foreach (var dup in existing.Where(e => e != best))
-                    {
-                        dup.Remove();
-                        Console.WriteLine($"Removed duplicate playlist link '{playlistId}'");
-                        changed = true;
-                    }
-
-                    changed |= SetParentCategory(best, category);
-                }
-                else if (existing.Count == 1)
-                {
-                    changed |= SetParentCategory(existing[0], category);
-                }
-                else
-                {
-                    root.Add(new XElement("Parent",
-                        new XElement("PlatformName"),
-                        new XElement("PlaylistId", playlistId),
-                        new XElement("PlatformCategoryName"),
-                        new XElement("ParentPlatformName"),
-                        new XElement("ParentPlaylistId"),
-                        new XElement("ParentPlatformCategoryName", category)
-                    ));
-                    Console.WriteLine($"Created playlist link '{playlistId}' -> '{category}'");
-                    changed = true;
-                }
-            }
-
-            var allInstalledPath = Path.Combine(playlistsDir, RommConstants.InstalledGamesPlaylistName + ".xml");
-            if (File.Exists(allInstalledPath))
-            {
-                var allDoc = XDocument.Load(allInstalledPath);
-                var allId = (string)allDoc.Root?.Element("Playlist")?.Element("PlaylistId");
-                if (!string.IsNullOrEmpty(allId))
-                {
-                    var existing = root.Elements("Parent")
-                        .Where(p => (string)p.Element("PlaylistId") == allId)
-                        .ToList();
-
-                    if (existing.Count == 0)
-                    {
-                        root.Add(new XElement("Parent",
-                            new XElement("PlatformName"),
-                            new XElement("PlaylistId", allId),
-                            new XElement("PlatformCategoryName"),
-                            new XElement("ParentPlatformName"),
-                            new XElement("ParentPlaylistId"),
-                        new XElement("ParentPlatformCategoryName", RommConstants.RootCategoryName)
-                        ));
-                        Console.WriteLine($"Created playlist link '{allId}' -> '{RommConstants.RootCategoryName}'");
-                        changed = true;
-                    }
-                    else
-                    {
-                        foreach (var entry in existing)
-                        {
-                            changed |= SetParentCategory(entry, RommConstants.RootCategoryName);
-                        }
-                    }
-                }
-            }
-
-            return changed;
-        }
-
         static bool RemoveOrphans(XElement root, List<string> categoriesWithGames)
         {
             var changed = false;
@@ -623,272 +555,88 @@ namespace RommPlugin.CLI
             return changed;
         }
 
-        static bool RemoveOrphanPlaylists(string dataDir, List<string> categoriesWithGames)
+        /// <summary>
+        /// Deletes the "Installed" / "Installed Games" playlists generated by
+        /// older plugin versions and drops their links from Parents.xml.
+        /// Playlist generation no longer exists; this keeps upgraded installs
+        /// from showing the stale nodes forever. User playlists are untouched.
+        /// </summary>
+        static bool RemoveLegacyInstalledPlaylists(string dataDir, XElement root)
         {
             var playlistsDir = Path.Combine(dataDir, "Playlists");
             if (!Directory.Exists(playlistsDir))
                 return false;
 
             var changed = false;
-            var rommPlaylists = Directory.GetFiles(playlistsDir, RommConstants.PlaylistPrefix + "* Installed.xml");
+            var deletedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var existingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var diskStateKnown = true;
 
-            foreach (var file in rommPlaylists)
+            foreach (var file in Directory.GetFiles(playlistsDir, "*.xml"))
             {
-                var fileName = Path.GetFileNameWithoutExtension(file);
-
-                if (fileName == RommConstants.InstalledGamesPlaylistName)
-                    continue;
-
-                var shortCat = fileName.Replace(RommConstants.PlaylistPrefix, "").Replace(" Installed", "");
-                var categoryName = $"{RommConstants.PlatformPrefix}{shortCat}";
-
-                if (!categoriesWithGames.Contains(categoryName))
+                var fileName = Path.GetFileName(file);
+                try
                 {
+                    var doc = XDocument.Load(file);
+                    var playlist = doc.Root?.Element("Playlist");
+                    var playlistId = (string)playlist?.Element("PlaylistId");
+                    if (string.IsNullOrEmpty(playlistId))
+                        continue;
+
+                    var filters = doc.Root?.Elements("PlaylistFilter")
+                        .Select(f => new PlaylistFilterInfo(
+                            (string)f.Element("FieldKey"),
+                            (string)f.Element("ComparisonTypeKey")))
+                        .ToList() ?? new List<PlaylistFilterInfo>();
+
+                    if (!LegacyPlaylistDecider.IsLegacyInstalledPlaylist((string)playlist.Element("Name"), filters))
+                    {
+                        existingIds.Add(playlistId);
+                        continue;
+                    }
+
+                    deletedIds.Add(playlistId);
                     try
                     {
                         File.Delete(file);
-                        Console.WriteLine($"Removed obsolete playlist '{Path.GetFileName(file)}'");
+                        Console.WriteLine($"Removed legacy playlist '{fileName}'");
                         changed = true;
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"Warning: could not delete playlist '{Path.GetFileName(file)}': {ex.Message}");
+                        Console.WriteLine($"Warning: could not delete legacy playlist '{fileName}': {ex.Message}");
                     }
+                }
+                catch (Exception ex)
+                {
+                    diskStateKnown = false;
+                    Console.WriteLine($"Warning: could not inspect playlist '{fileName}': {ex.Message}");
                 }
             }
 
-            return changed;
-        }
+            // Without a trustworthy view of the remaining files we only remove
+            // links to playlists we actually identified as legacy.
+            var knownIds = diskStateKnown ? existingIds : null;
 
-        static bool EnsurePlaylists(string dataDir, List<string> categoriesWithGames, Dictionary<string, List<string>> categoryPlatforms, XElement parentsRoot)
-        {
-            var playlistsDir = Path.Combine(dataDir, "Playlists");
-            if (!Directory.Exists(playlistsDir))
-                Directory.CreateDirectory(playlistsDir);
+            var linksToRemove = root.Elements("Parent")
+                .Where(p => LegacyPlaylistDecider.ShouldRemoveLink(
+                    (string)p.Element("PlaylistId"),
+                    (string)p.Element("PlatformName"),
+                    (string)p.Element("PlatformCategoryName"),
+                    (string)p.Element("ParentPlatformCategoryName"),
+                    deletedIds,
+                    knownIds))
+                .ToList();
 
-            var changed = false;
-
-            foreach (var category in categoriesWithGames)
+            foreach (var link in linksToRemove)
             {
-                var shortCategory = category.Substring(RommConstants.PlatformPrefix.Length);
-                var playlistName = $"{RommConstants.PlatformPrefix}{shortCategory} Installed";
-                var playlistFileName = $"{RommConstants.PlaylistPrefix}{shortCategory} Installed.xml";
-                var playlistFilePath = Path.Combine(playlistsDir, playlistFileName);
-
-                var platforms = categoryPlatforms.ContainsKey(category)
-                    ? categoryPlatforms[category]
-                    : new List<string>();
-
-                var existingLink = parentsRoot.Elements("Parent")
-                    .Where(p => (string)p.Element("ParentPlatformCategoryName") == category
-                                && !string.IsNullOrEmpty((string)p.Element("PlaylistId")))
-                    .FirstOrDefault();
-
-                if (File.Exists(playlistFilePath))
-                {
-                    var existingDoc = XDocument.Load(playlistFilePath);
-                    var playlistId = (string)existingDoc.Root?.Element("Playlist")?.Element("PlaylistId");
-
-                    if (existingLink != null && !string.IsNullOrEmpty((string)existingLink.Element("PlaylistId")))
-                    {
-                        var linkId = (string)existingLink.Element("PlaylistId");
-                        if (playlistId != linkId)
-                        {
-                            playlistId = linkId;
-                            existingDoc.Root.Element("Playlist").Element("PlaylistId").Value = linkId;
-                        }
-                    }
-
-                    if (string.IsNullOrEmpty(playlistId))
-                        playlistId = Guid.NewGuid().ToString();
-
-                    UpdatePlaylistFilters(existingDoc, playlistId, playlistName, platforms);
-                    existingDoc.Save(playlistFilePath);
-                    Console.WriteLine($"Updated playlist '{playlistName}' with {platforms.Count} platforms");
-                }
-                else
-                {
-                    var playlistId = existingLink != null
-                        ? (string)existingLink.Element("PlaylistId")
-                        : Guid.NewGuid().ToString();
-
-                    var doc = CreateCategoryPlaylist(playlistId, playlistName, platforms);
-                    doc.Save(playlistFilePath);
-                    Console.WriteLine($"Created playlist '{playlistName}' with {platforms.Count} platforms");
-                    changed = true;
-                }
-            }
-
-            var allInstalledPath = Path.Combine(playlistsDir, RommConstants.InstalledGamesPlaylistName + ".xml");
-            if (!File.Exists(allInstalledPath))
-            {
-                var allId = Guid.NewGuid().ToString();
-                var doc = CreateAllInstalledPlaylist(allId);
-                doc.Save(allInstalledPath);
-                Console.WriteLine($"Created playlist '{RommConstants.InstalledGamesPlaylistName}'");
+                var playlistId = (string)link.Element("PlaylistId");
+                link.Remove();
+                Console.WriteLine($"Removed legacy playlist link '{playlistId}'");
                 changed = true;
             }
 
             return changed;
-        }
-
-        static XDocument CreateCategoryPlaylist(string id, string name, List<string> platformNames)
-        {
-            var doc = new XDocument(
-                new XElement("LaunchBox",
-                    new XElement("Playlist",
-                        new XElement("PlaylistId", id),
-                        new XElement("Name", name),
-                        new XElement("NestedName", "Installed"),
-                        new XElement("SortBy", "Default"),
-                        new XElement("Notes"),
-                        new XElement("VideoPath"),
-                        new XElement("ImageType"),
-                        new XElement("Category"),
-                        new XElement("LastGameId"),
-                        new XElement("BigBoxView"),
-                        new XElement("BigBoxTheme"),
-                        new XElement("IncludeWithPlatforms", "false"),
-                        new XElement("AutoPopulate", "true"),
-                        new XElement("SortTitle"),
-                        new XElement("IsAutogenerated", "false"),
-                        new XElement("LocalDbParsed", "false"),
-                        new XElement("LastSelectedChild"),
-                        new XElement("Developer"),
-                        new XElement("Manufacturer"),
-                        new XElement("Cpu"),
-                        new XElement("Memory"),
-                        new XElement("Graphics"),
-                        new XElement("Sound"),
-                        new XElement("Display"),
-                        new XElement("Media"),
-                        new XElement("MaxControllers"),
-                        new XElement("Folder"),
-                        new XElement("VideosFolder"),
-                        new XElement("FrontImagesFolder"),
-                        new XElement("BackImagesFolder"),
-                        new XElement("ClearLogoImagesFolder"),
-                        new XElement("FanartImagesFolder"),
-                        new XElement("ScreenshotImagesFolder"),
-                        new XElement("BannerImagesFolder"),
-                        new XElement("SteamBannerImagesFolder"),
-                        new XElement("ManualsFolder"),
-                        new XElement("MusicFolder"),
-                        new XElement("ScrapeAs"),
-                        new XElement("AndroidThemeVideoPath"),
-                        new XElement("HideInBigBox", "false"),
-                        new XElement("DisableAutoImport", "false")
-                    ),
-                    new XElement("PlaylistFilter",
-                        new XElement("Value", "(Not Used)"),
-                        new XElement("FieldKey", "Installed"),
-                        new XElement("ComparisonTypeKey", "IsTrue")
-                    )
-                )
-            );
-
-            var launchBox = doc.Root;
-            foreach (var platformName in platformNames)
-            {
-                launchBox.Add(new XElement("PlaylistFilter",
-                    new XElement("Value", platformName),
-                    new XElement("FieldKey", "Platform"),
-                    new XElement("ComparisonTypeKey", "EqualTo")
-                ));
-            }
-
-            return doc;
-        }
-
-        static void UpdatePlaylistFilters(XDocument doc, string id, string name, List<string> platformNames)
-        {
-            var launchBox = doc.Root;
-            if (launchBox == null) return;
-
-            var playlist = launchBox.Element("Playlist");
-            if (playlist != null)
-            {
-                var nameEl = playlist.Element("Name");
-                if (nameEl != null) nameEl.Value = name;
-            }
-
-            launchBox.Elements("PlaylistFilter").Remove();
-
-            launchBox.Add(new XElement("PlaylistFilter",
-                new XElement("Value", "(Not Used)"),
-                new XElement("FieldKey", "Installed"),
-                new XElement("ComparisonTypeKey", "IsTrue")
-            ));
-
-            foreach (var platformName in platformNames)
-            {
-                launchBox.Add(new XElement("PlaylistFilter",
-                    new XElement("Value", platformName),
-                    new XElement("FieldKey", "Platform"),
-                    new XElement("ComparisonTypeKey", "EqualTo")
-                ));
-            }
-        }
-
-        static XDocument CreateAllInstalledPlaylist(string id)
-        {
-            return new XDocument(
-                new XElement("LaunchBox",
-                    new XElement("Playlist",
-                        new XElement("PlaylistId", id),
-                        new XElement("Name", RommConstants.InstalledGamesPlaylistName),
-                        new XElement("NestedName", "Installed Games"),
-                        new XElement("SortBy", "Default"),
-                        new XElement("Notes"),
-                        new XElement("VideoPath"),
-                        new XElement("ImageType"),
-                        new XElement("Category"),
-                        new XElement("LastGameId"),
-                        new XElement("BigBoxView"),
-                        new XElement("BigBoxTheme"),
-                        new XElement("IncludeWithPlatforms", "false"),
-                        new XElement("AutoPopulate", "true"),
-                        new XElement("SortTitle"),
-                        new XElement("IsAutogenerated", "false"),
-                        new XElement("LocalDbParsed", "false"),
-                        new XElement("LastSelectedChild"),
-                        new XElement("Developer"),
-                        new XElement("Manufacturer"),
-                        new XElement("Cpu"),
-                        new XElement("Memory"),
-                        new XElement("Graphics"),
-                        new XElement("Sound"),
-                        new XElement("Display"),
-                        new XElement("Media"),
-                        new XElement("MaxControllers"),
-                        new XElement("Folder"),
-                        new XElement("VideosFolder"),
-                        new XElement("FrontImagesFolder"),
-                        new XElement("BackImagesFolder"),
-                        new XElement("ClearLogoImagesFolder"),
-                        new XElement("FanartImagesFolder"),
-                        new XElement("ScreenshotImagesFolder"),
-                        new XElement("BannerImagesFolder"),
-                        new XElement("SteamBannerImagesFolder"),
-                        new XElement("ManualsFolder"),
-                        new XElement("MusicFolder"),
-                        new XElement("ScrapeAs"),
-                        new XElement("AndroidThemeVideoPath"),
-                        new XElement("HideInBigBox", "false"),
-                        new XElement("DisableAutoImport", "false")
-                    ),
-                    new XElement("PlaylistFilter",
-                        new XElement("Value", "(Not Used)"),
-                        new XElement("FieldKey", "Installed"),
-                        new XElement("ComparisonTypeKey", "IsTrue")
-                    ),
-                    new XElement("PlaylistFilter",
-                        new XElement("Value", "RomM |"),
-                        new XElement("FieldKey", "Platform"),
-                        new XElement("ComparisonTypeKey", "Contains")
-                    )
-                )
-            );
         }
 
         static bool SetParentCategory(XElement entry, string parentCategory)
@@ -938,73 +686,6 @@ namespace RommPlugin.CLI
             }
 
             return changed;
-        }
-
-        static bool RemoveOrphanPlaylistLinks(XElement root, List<string> categoriesWithGames)
-        {
-            var changed = false;
-
-            var orphanLinks = root.Elements("Parent")
-                .Where(p =>
-                {
-                    var playlistId = (string)p.Element("PlaylistId");
-                    var platformName = (string)p.Element("PlatformName");
-                    var category = (string)p.Element("PlatformCategoryName");
-                    var parentCat = (string)p.Element("ParentPlatformCategoryName");
-
-                    if (string.IsNullOrEmpty(playlistId))
-                        return false;
-
-                    if (!string.IsNullOrEmpty(platformName) || !string.IsNullOrEmpty(category))
-                        return false;
-
-                    if (string.IsNullOrEmpty(parentCat))
-                        return true;
-
-                    return parentCat != RommConstants.RootCategoryName
-                        && (!parentCat.StartsWith(RommConstants.PlatformPrefix) || !categoriesWithGames.Contains(parentCat));
-                })
-                .ToList();
-
-            foreach (var orphan in orphanLinks)
-            {
-                var id = (string)orphan.Element("PlaylistId");
-                orphan.Remove();
-                Console.WriteLine($"Removed orphan playlist link '{id}'");
-                changed = true;
-            }
-
-            return changed;
-        }
-
-        static void ValidatePlaylistFiles(string dataDir, XElement root)
-        {
-            var playlistsDir = Path.Combine(dataDir, "Playlists");
-            if (!Directory.Exists(playlistsDir))
-                return;
-
-            var playlistFiles = Directory.GetFiles(playlistsDir, "RomM*.xml");
-            var allPlaylistIds = root.Elements("Parent")
-                .Where(p => !string.IsNullOrEmpty((string)p.Element("PlaylistId")))
-                .Select(p => (string)p.Element("PlaylistId"))
-                .ToHashSet();
-
-            foreach (var file in playlistFiles)
-            {
-                try
-                {
-                    var doc = XDocument.Load(file);
-                    var playlistId = (string)doc.Root?.Element("Playlist")?.Element("PlaylistId");
-                    if (!string.IsNullOrEmpty(playlistId) && !allPlaylistIds.Contains(playlistId))
-                    {
-                        Console.WriteLine($"Warning: playlist file '{Path.GetFileName(file)}' (ID: {playlistId}) has no link in Parents.xml");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"Warning: could not validate playlist '{Path.GetFileName(file)}': {ex.Message}");
-                }
-            }
         }
 
         static void RemovePlatformFiles(string dataDir)
@@ -1366,6 +1047,316 @@ namespace RommPlugin.CLI
                 Console.WriteLine($"Warning: reconcile failed: {ex.Message}");
                 LogToFile($"ApplyUpdate: reconcile failed: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// Repairs installed games saved from the old bulk-download endpoint,
+        /// where every single-file game arrived zipped inside a
+        /// <c>roms/&lt;platform&gt;/&lt;file&gt;</c> wrapper archive. Unwraps in place
+        /// and updates <c>installed-games.json</c> when the real file name
+        /// differs (for example <c>game.chd.zip</c> becomes <c>game.chd</c>).
+        /// <c>--dry-run</c> only prints what would be unwrapped.
+        /// </summary>
+        static int RepairWrappers(string pluginDir, bool dryRun)
+        {
+            try
+            {
+                Console.WriteLine("=== RomM Legacy Wrapper Archive Repair ===");
+                LogToFile($"RepairWrappers started: pluginDir={pluginDir}, dryRun={dryRun}");
+
+                if (!Directory.Exists(pluginDir))
+                {
+                    Console.Error.WriteLine($"Plugin directory not found: {pluginDir}");
+                    return 1;
+                }
+
+                var installedPath = Path.Combine(pluginDir, RommConstants.InstalledGamesFile);
+                if (!File.Exists(installedPath))
+                {
+                    Console.Error.WriteLine($"{RommConstants.InstalledGamesFile} not found: {installedPath}");
+                    return 2;
+                }
+
+                InstalledGamesFile file;
+                try
+                {
+                    file = JsonConvert.DeserializeObject<InstalledGamesFile>(File.ReadAllText(installedPath));
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"Could not read {RommConstants.InstalledGamesFile}: {ex.Message}");
+                    return 3;
+                }
+
+                if (file?.Games == null || file.Games.Count == 0)
+                {
+                    Console.WriteLine("No installed game records found.");
+                    return 0;
+                }
+
+                if (Process.GetProcessesByName("LaunchBox").Length > 0)
+                {
+                    Console.WriteLine("Warning: LaunchBox is running. Close it so your records are not overwritten while repairing.");
+                }
+
+                var summary = LegacyWrapperRepairRunner.RepairAll(file, dryRun, message =>
+                {
+                    Console.WriteLine(message);
+                    LogToFile(message);
+                }, pluginDir);
+
+                Console.WriteLine($"Scanned {summary.Inspected} file record(s): {summary.WrappersFound} legacy wrapper archive(s) found.");
+                if (dryRun)
+                {
+                    Console.WriteLine($"[dry-run] {summary.WrappersFound} archive(s) would be repaired. Nothing was changed.");
+                }
+                else
+                {
+                    Console.WriteLine($"Repaired {summary.Repaired} archive(s), {summary.Failed} failed.");
+                }
+
+                LogToFile($"RepairWrappers completed: scanned={summary.Inspected}, wrappers={summary.WrappersFound}, repaired={summary.Repaired}, failed={summary.Failed}, dryRun={dryRun}");
+                return summary.Failed > 0 ? 4 : 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Error: {ex.Message}");
+                LogToFile($"RepairWrappers error: {ex}");
+                return 99;
+            }
+        }
+
+        /// <summary>
+        /// Unified global maintenance command: repairs wrapper archives/state
+        /// and then removes orphans using the freshly repaired records/state.
+        /// <c>--dry-run</c> only prints what would be fixed/removed.
+        /// </summary>
+        static int FixInstallations(string pluginDir, bool dryRun)
+        {
+            try
+            {
+                Console.WriteLine("=== RomM Fix Installation ===");
+                LogToFile($"FixInstallations started: pluginDir={pluginDir}, dryRun={dryRun}");
+
+                if (!Directory.Exists(pluginDir))
+                {
+                    Console.Error.WriteLine($"Plugin directory not found: {pluginDir}");
+                    return 1;
+                }
+
+                var settingsPath = Path.Combine(pluginDir, "settings.json");
+                if (!File.Exists(settingsPath))
+                {
+                    Console.Error.WriteLine($"settings.json not found: {settingsPath}");
+                    return 2;
+                }
+
+                var settings = JsonConvert.DeserializeObject<RommPluginSettings>(File.ReadAllText(settingsPath));
+                var romsPath = settings?.RomsPath;
+                if (string.IsNullOrWhiteSpace(romsPath))
+                {
+                    Console.Error.WriteLine("RomsPath is not configured in settings.json");
+                    return 3;
+                }
+
+                var statePath = Path.Combine(pluginDir, RommConstants.DownloadStateFile);
+                DownloadState initialState = null;
+                if (File.Exists(statePath))
+                {
+                    var initialRead = DownloadStateIO.Read(statePath);
+                    if (!initialRead.Success)
+                    {
+                        Console.Error.WriteLine($"Could not read {RommConstants.DownloadStateFile}: {initialRead.Error}");
+                        return 5;
+                    }
+                    initialState = initialRead.Missing ? null : initialRead.State;
+                }
+
+                var installedPath = Path.Combine(pluginDir, RommConstants.InstalledGamesFile);
+                var file = File.Exists(installedPath)
+                    ? JsonConvert.DeserializeObject<InstalledGamesFile>(File.ReadAllText(installedPath)) ?? new InstalledGamesFile()
+                    : new InstalledGamesFile();
+
+                Console.WriteLine(dryRun
+                    ? "Scanning installations (dry-run, nothing will be changed)..."
+                    : "Repairing installations...");
+                var repair = LegacyWrapperRepairRunner.RepairAll(file, dryRun, message =>
+                {
+                    Console.WriteLine("  " + message);
+                    LogToFile("FixInstallations repair: " + message);
+                }, pluginDir);
+
+                // Fresh records/state after the repair so cleanup protects every
+                // path that was just fixed and sees any newly re-queued item.
+                var freshRecords = file.Games ?? new List<InstalledGameRecord>();
+                var freshState = initialState;
+                if (!dryRun)
+                {
+                    if (File.Exists(installedPath))
+                    {
+                        var refreshed = JsonConvert.DeserializeObject<InstalledGamesFile>(File.ReadAllText(installedPath));
+                        if (refreshed?.Games != null)
+                            freshRecords = refreshed.Games;
+                    }
+                    freshState = null;
+                    if (File.Exists(statePath))
+                    {
+                        var freshRead = DownloadStateIO.Read(statePath);
+                        if (!freshRead.Success)
+                        {
+                            Console.Error.WriteLine($"Warning: could not read {RommConstants.DownloadStateFile} after repair; orphan cleanup skipped.");
+                            LogToFile("FixInstallations: state unreadable after repair; cleanup skipped");
+                        }
+                        else
+                        {
+                            freshState = freshRead.Missing ? null : freshRead.State;
+                        }
+                    }
+                }
+
+                var items = freshState?.Items ?? new List<DownloadItem>();
+                var plan = RommOrphanCleanupPlanner.Build(new OrphanCleanupOptions
+                {
+                    RomsRoot = romsPath,
+                    PluginFolder = pluginDir,
+                    QueueItems = items,
+                    InstalledRecords = freshRecords,
+                });
+
+                var cleanup = RommOrphanCleanupPlanner.Execute(plan, romsPath, pluginDir, dryRun);
+
+                if (dryRun)
+                {
+                    Console.WriteLine($"[dry-run] Repair: {repair.WrappersFound} installation(s) would be repaired, {repair.Failed} would fail.");
+                    Console.WriteLine($"[dry-run] Cleanup: {plan.TotalEntries} orphan path(s) would be removed ({FormatBytes(plan.TotalBytes)}). Nothing was changed.");
+                }
+                else
+                {
+                    Console.WriteLine($"Installations repaired: {repair.Repaired}, failed: {repair.Failed}.");
+                    Console.WriteLine($"Orphans removed: {cleanup.TotalRemoved} path(s) ({FormatBytes(cleanup.BytesFreed)} freed).");
+                }
+
+                LogToFile(
+                    $"FixInstallations completed: dryRun={dryRun}, wrappers={repair.WrappersFound}, " +
+                    $"repaired={repair.Repaired}, failed={repair.Failed}, orphans={plan.TotalEntries}, " +
+                    $"removed={cleanup.TotalRemoved}, bytes={cleanup.BytesFreed}");
+                return repair.Failed > 0 ? 4 : 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Error: {ex.Message}");
+                LogToFile($"FixInstallations error: {ex}");
+                return 99;
+            }
+        }
+
+        /// <summary>
+        /// Explicit orphan cleanup. Removes staging dirs, stale .part files and
+        /// files left by Failed/Cancelled queue rows that no active install
+        /// record owns. <c>--dry-run</c> only prints the plan.
+        /// </summary>
+        static int CleanOrphans(string pluginDir, bool dryRun)
+        {
+            try
+            {
+                Console.WriteLine("=== RomM Orphan Cleanup ===");
+                LogToFile($"CleanOrphans started: pluginDir={pluginDir}, dryRun={dryRun}");
+
+                if (!Directory.Exists(pluginDir))
+                {
+                    Console.Error.WriteLine($"Plugin directory not found: {pluginDir}");
+                    return 1;
+                }
+
+                var settingsPath = Path.Combine(pluginDir, "settings.json");
+                if (!File.Exists(settingsPath))
+                {
+                    Console.Error.WriteLine($"settings.json not found: {settingsPath}");
+                    return 2;
+                }
+
+                var settings = JsonConvert.DeserializeObject<RommPluginSettings>(File.ReadAllText(settingsPath));
+                var romsPath = settings?.RomsPath;
+                if (string.IsNullOrWhiteSpace(romsPath))
+                {
+                    Console.Error.WriteLine("RomsPath is not configured in settings.json");
+                    return 3;
+                }
+
+                var items = new List<DownloadItem>();
+                var statePath = Path.Combine(pluginDir, RommConstants.DownloadStateFile);
+                if (File.Exists(statePath))
+                {
+                    var stateRead = DownloadStateIO.Read(statePath);
+                    if (stateRead.Success)
+                    {
+                        items.AddRange(stateRead.Items);
+                    }
+                    else
+                    {
+                        Console.WriteLine($"Warning: could not read {RommConstants.DownloadStateFile}: {stateRead.Error}");
+                    }
+                }
+
+                var records = new List<InstalledGameRecord>();
+                var installedPath = Path.Combine(pluginDir, RommConstants.InstalledGamesFile);
+                if (File.Exists(installedPath))
+                {
+                    try
+                    {
+                        var file = JsonConvert.DeserializeObject<InstalledGamesFile>(File.ReadAllText(installedPath));
+                        if (file?.Games != null)
+                            records.AddRange(file.Games);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"Warning: could not read {RommConstants.InstalledGamesFile}: {ex.Message}");
+                    }
+                }
+
+                var plan = RommOrphanCleanupPlanner.Build(new OrphanCleanupOptions
+                {
+                    RomsRoot = romsPath,
+                    PluginFolder = pluginDir,
+                    QueueItems = items,
+                    InstalledRecords = records,
+                });
+
+                Console.WriteLine(plan.TotalEntries == 0
+                    ? "No orphans found."
+                    : $"{(dryRun ? "[dry-run] Would remove" : "Removing")} {plan.TotalEntries} path(s), {FormatBytes(plan.TotalBytes)}:");
+
+                foreach (var entry in plan.Entries.OrderByDescending(e => e.Bytes))
+                {
+                    Console.WriteLine($"  [{entry.Reason}] {FormatBytes(entry.Bytes),10}  {entry.Path}");
+                }
+
+                var result = RommOrphanCleanupPlanner.Execute(plan, romsPath, pluginDir, dryRun);
+
+                Console.WriteLine(dryRun
+                    ? $"[dry-run] {result.Planned.Count} path(s) would be removed ({FormatBytes(result.BytesFreed)}). Nothing was deleted."
+                    : $"Removed {result.TotalRemoved} path(s), {FormatBytes(result.BytesFreed)} freed.");
+
+                LogToFile($"CleanOrphans completed: dryRun={dryRun}, planned={plan.TotalEntries}, removed={result.TotalRemoved}, bytes={result.BytesFreed}");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Error: {ex.Message}");
+                LogToFile($"CleanOrphans error: {ex}");
+                return 99;
+            }
+        }
+
+        static string FormatBytes(long bytes)
+        {
+            if (bytes >= 1024L * 1024 * 1024)
+                return $"{bytes / (1024.0 * 1024 * 1024):F2} GB";
+            if (bytes >= 1024L * 1024)
+                return $"{bytes / (1024.0 * 1024):F1} MB";
+            if (bytes >= 1024)
+                return $"{bytes / 1024.0:F1} KB";
+            return $"{bytes} B";
         }
 
         static int ReconcileDryRun(string pluginDir, string packageDir)

@@ -11,6 +11,7 @@ using RommPlugin.Core.Storage;
 using RommPlugin.Helpers;
 using RommPlugin.Services;
 using RommPlugin.UI.Forms;
+using RommPlugin.UI.Helpers;
 using Unbroken.LaunchBox.Plugins;
 using Unbroken.LaunchBox.Plugins.Data;
 
@@ -57,63 +58,92 @@ namespace RommPlugin.MenuItems.Buttons
                     }
                     return;
                 }
-                var client = (RommApiClient)ServiceLocator.GetService<IRommApiClient>();
-                client.ApplyAuthentication(settings);
 
-                var rommGame = await client.GetGameByIdAsync(rommId);
-
-                if (rommGame == null)
+                // Pushing local data requires admin privileges; check it before
+                // opening a progress window for a purely informational outcome.
+                if (settings.KeepLocalData && !settings.IsAdmin)
                 {
-                    using (var form = new ConfirmForm(
-                        string.Format(LocaleManager.Get("error.game_not_found"), rommId)))
+                    using (var form = new ConfirmForm(LocaleManager.Get("sync.update_metadata_admin_required")))
                     {
                         form.ShowDialog();
                     }
                     return;
                 }
 
+                var client = (RommApiClient)ServiceLocator.GetService<IRommApiClient>();
+                client.ApplyAuthentication(settings);
+
                 var syncService = (RommSyncService)ServiceLocator.GetService<IRommSyncService>();
                 syncService.SetApi(client);
 
-                if (settings.KeepLocalData)
+                var updated = false;
+                string failureMessage = null;
+
+                RommLogger.Log($"[RommPlugin] Updating metadata for '{selectedGame.Title}' (RomM id {rommId})");
+
+                await ProgressRunner.RunAsync(
+                    LocaleManager.Get("context.update_metadata"),
+                    async progress =>
+                    {
+                        progress.SetStatus(LocaleManager.Get("context.update_metadata_progress", selectedGame.Title));
+
+                        try
+                        {
+                            progress.CancellationToken.ThrowIfCancellationRequested();
+
+                            var rommGame = await client.GetGameByIdAsync(rommId);
+
+                            if (rommGame == null)
+                            {
+                                failureMessage = string.Format(
+                                    LocaleManager.Get("error.game_not_found"), rommId);
+                                return;
+                            }
+
+                            if (settings.KeepLocalData)
+                            {
+                                await syncService.PushGameMetadataAsync(selectedGame, rommGame, settings);
+                            }
+                            else
+                            {
+                                syncService.ApplyServerMetadata(selectedGame, rommGame, settings);
+                                progress.CancellationToken.ThrowIfCancellationRequested();
+                                await syncService.SyncScreenshotsBidirectional(selectedGame, rommGame, settings);
+                            }
+
+                            RommGameHelpers.SetCustomField(selectedGame, GameCustomFields.LastSyncedAt, DateTime.UtcNow.ToString("o"));
+                            RommGameHelpers.SetCustomField(selectedGame, GameCustomFields.LocalMetadataHash,
+                                RommMetadataComparer.ComputeLocalMetadataHash(selectedGame));
+                            RommGameHelpers.SetCustomField(selectedGame, GameCustomFields.RemoteMetadataHash,
+                                RommMetadataComparer.ComputeRemoteMetadataHash(rommGame));
+
+                            PluginHelper.DataManager.Save();
+                            updated = true;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            // The user closed the progress window: leave quietly.
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            failureMessage = ex.Message;
+                        }
+                    });
+
+                if (updated)
                 {
-                    if (settings.IsAdmin)
+                    RommLogger.Log($"[RommPlugin] Metadata updated for '{selectedGame.Title}' (RomM id {rommId})");
+                    using (var form = new ConfirmForm(
+                        LocaleManager.Get("context.update_metadata_done", selectedGame.Title)))
                     {
-                        await syncService.PushGameMetadataAsync(selectedGame, rommGame, settings);
-
-                        RommGameHelpers.SetCustomField(selectedGame, GameCustomFields.LastSyncedAt, DateTime.UtcNow.ToString("o"));
-                        RommGameHelpers.SetCustomField(selectedGame, GameCustomFields.LocalMetadataHash,
-                            RommMetadataComparer.ComputeLocalMetadataHash(selectedGame));
-                        RommGameHelpers.SetCustomField(selectedGame, GameCustomFields.RemoteMetadataHash,
-                            RommMetadataComparer.ComputeRemoteMetadataHash(rommGame));
-
-                        PluginHelper.DataManager.Save();
-                        using (var form = new ConfirmForm(LocaleManager.Get("progress.finished")))
-                        {
-                            form.ShowDialog();
-                        }
-                    }
-                    else
-                    {
-                        using (var form = new ConfirmForm(LocaleManager.Get("sync.update_metadata_admin_required")))
-                        {
-                            form.ShowDialog();
-                        }
+                        form.ShowDialog();
                     }
                 }
-                else
+                else if (!string.IsNullOrWhiteSpace(failureMessage))
                 {
-                    syncService.ApplyServerMetadata(selectedGame, rommGame, settings);
-                    await syncService.SyncScreenshotsBidirectional(selectedGame, rommGame, settings);
-
-                    RommGameHelpers.SetCustomField(selectedGame, GameCustomFields.LastSyncedAt, DateTime.UtcNow.ToString("o"));
-                    RommGameHelpers.SetCustomField(selectedGame, GameCustomFields.LocalMetadataHash,
-                        RommMetadataComparer.ComputeLocalMetadataHash(selectedGame));
-                    RommGameHelpers.SetCustomField(selectedGame, GameCustomFields.RemoteMetadataHash,
-                        RommMetadataComparer.ComputeRemoteMetadataHash(rommGame));
-
-                    PluginHelper.DataManager.Save();
-                    using (var form = new ConfirmForm(LocaleManager.Get("progress.finished")))
+                    RommLogger.LogError("[RommPlugin] update metadata error: " + failureMessage);
+                    using (var form = new ConfirmForm(failureMessage))
                     {
                         form.ShowDialog();
                     }

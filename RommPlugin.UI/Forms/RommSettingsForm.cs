@@ -52,6 +52,11 @@ namespace RommPlugin.UI.Forms
             forcePushToServer.Text = LocaleManager.Get("settings.force_push_to_server");
             forcePushToServer.AccessibleDescription = LocaleManager.Get("settings.force_push_to_server_hint");
             lblBehavior.Text = LocaleManager.Get("settings.behavior");
+            groupBoxCleanup.Text = LocaleManager.Get("settings.cleanup");
+            cleanupAfterInstall.Text = LocaleManager.Get("settings.cleanup_after_install");
+            cleanupOnStartup.Text = LocaleManager.Get("settings.cleanup_on_startup");
+            cleanupAfterSync.Text = LocaleManager.Get("settings.cleanup_after_sync");
+            lblCleanupHint.Text = LocaleManager.Get("settings.cleanup_hint");
             lblAutoSyncInterval.Text = LocaleManager.Get("settings.auto_sync_interval");
             lblAutoSyncIntervalHint.Text = LocaleManager.Get("settings.auto_sync_interval_hint");
             lblLogRetention.Text = LocaleManager.Get("settings.log_retention_days");
@@ -62,6 +67,7 @@ namespace RommPlugin.UI.Forms
             btnSave.Text = LocaleManager.Get("settings.save");
             btnCancel.Text = LocaleManager.Get("settings.cancel");
             btnTestConnection.Text = LocaleManager.Get("settings.test_connection");
+            btnFixInstallations.Text = LocaleManager.GetOrDefault("fix.button", "Fix Installation");
         }
 
         private void LoadSettings()
@@ -93,6 +99,9 @@ namespace RommPlugin.UI.Forms
             nudAutoSyncInterval.Value = Math.Max(-1, Math.Min(365, settings.AutoSyncIntervalDays));
             nudLogRetention.Value = Math.Max(1, Math.Min(365, settings.LogRetentionDays));
             nudSaveBatchSize.Value = Math.Max(1, Math.Min(500, settings.SaveBatchSize));
+            cleanupAfterInstall.Checked = settings.CleanupAfterInstall;
+            cleanupOnStartup.Checked = settings.CleanupOnStartup;
+            cleanupAfterSync.Checked = settings.CleanupAfterSync;
 
             var localeFolder = RommPaths.LocalesFolder;
             var languages = LocaleManager.GetAvailableLanguages(localeFolder);
@@ -180,6 +189,9 @@ namespace RommPlugin.UI.Forms
             settings.AutoSyncIntervalDays = (int)nudAutoSyncInterval.Value;
             settings.LogRetentionDays = (int)nudLogRetention.Value;
             settings.SaveBatchSize = (int)nudSaveBatchSize.Value;
+            settings.CleanupAfterInstall = cleanupAfterInstall.Checked;
+            settings.CleanupOnStartup = cleanupOnStartup.Checked;
+            settings.CleanupAfterSync = cleanupAfterSync.Checked;
 
             if (cmbLanguage.SelectedItem is KeyValuePair<string, string> selectedLang)
                 settings.Language = selectedLang.Key;
@@ -315,6 +327,11 @@ namespace RommPlugin.UI.Forms
             {
                 aboutForm.ShowDialog(this);
             }
+        }
+
+        private void btnFixInstallations_Click(object sender, EventArgs e)
+        {
+            FixInstallationAction.RunInteractive(this);
         }
     }
 }

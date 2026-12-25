@@ -104,15 +104,26 @@ namespace RommPlugin
 
                 SessionSuppressStorage.Delete();
 
-                if (GitHubUpdateService.HasPendingUpdate())
+                // Handle the self-update flow before any other startup work.
+                // The updater exits LaunchBox, so running it in parallel with
+                // the auto sync used to kill the sync midway and hide the
+                // update prompt behind the sync progress window. If the user
+                // defers the update, startup continues normally (including
+                // the auto sync).
+                var hadPendingUpdate = GitHubUpdateService.HasPendingUpdate();
+                var updateOrchestrator = new PluginUpdateOrchestrator(new WinFormsUpdatePrompts());
+
+                if (updateOrchestrator.HandlePendingOnStartup() == StartupUpdateOutcome.Applying)
                 {
-                    new PluginUpdateOrchestrator(new WinFormsUpdatePrompts()).HandlePendingOnStartup();
                     return;
                 }
 
-                if (settings.AutoUpdateEnabled)
+                if (!hadPendingUpdate && settings.AutoUpdateEnabled)
                 {
-                    _ = new PluginUpdateOrchestrator(new WinFormsUpdatePrompts()).CheckAndPromptOnStartupAsync();
+                    if (await updateOrchestrator.CheckAndPromptOnStartupAsync() == StartupUpdateOutcome.Applying)
+                    {
+                        return;
+                    }
                 }
 
                 if (settings.ProcessPendingOnStartup)
@@ -121,14 +132,20 @@ namespace RommPlugin
                     {
                         var stateFilePath = RommPaths.DownloadStateFile;
 
-                        if (File.Exists(stateFilePath))
+                        var stateRead = DownloadStateIO.Read(stateFilePath);
+                        if (!stateRead.Success)
                         {
-                            var stateJson = File.ReadAllText(stateFilePath);
-                            var state = Newtonsoft.Json.JsonConvert.DeserializeObject<RommPlugin.Core.Models.DownloadState>(stateJson);
-                            var hasPending = state?.Items?.Any(
+                            // Unreadable after retries: never treat it as an empty
+                            // queue and hide pending startup work.
+                            RommLogger.LogError("[RommPlugin] Startup pending check could not read download-state.json: " + stateRead.Error);
+                            GameManagerLauncher.EnsureOpen();
+                        }
+                        else if (!stateRead.Missing)
+                        {
+                            var hasPending = stateRead.Items.Any(
                                 i => i != null &&
-                                    (i.Status == RommPlugin.Core.Models.DownloadStatus.WaitingInstall ||
-                                     i.Status == RommPlugin.Core.Models.DownloadStatus.WaitingUninstall)) == true;
+                                    (i.Status == DownloadStatus.WaitingInstall ||
+                                     i.Status == DownloadStatus.WaitingUninstall));
 
                             if (hasPending)
                             {
@@ -147,11 +164,42 @@ namespace RommPlugin
                     var installedService = ServiceLocator.GetService<IInstalledGamesService>();
                     var queueService = ServiceLocator.GetService<IDownloadQueueService>();
                     queueService.LoadState();
-                    InstallFlagRepairRunner.RepairAll(installedService, queueService);
+
+                    // Automatic, idempotent repair of legacy wrapper archives
+                    // (+ XML/installed-games/download-state alignment) before the
+                    // LaunchBox flag reconciliation reads the records.
+                    try
+                    {
+                        var repairSummary = InstalledRepairAction.Run();
+                        if (repairSummary != null && (repairSummary.Repaired > 0 || repairSummary.Failed > 0))
+                        {
+                            RommLogger.Log(
+                                $"[WrapperRepair] startup auto-repair: inspected={repairSummary.Inspected}, " +
+                                $"wrappers={repairSummary.WrappersFound}, repaired={repairSummary.Repaired}, failed={repairSummary.Failed}");
+                        }
+                    }
+                    catch (Exception repairEx)
+                    {
+                        RommLogger.LogError("[WrapperRepair] startup auto-repair error: " + repairEx);
+                        InstallFlagRepairRunner.RepairAll(installedService, queueService);
+                    }
+
+                    // Startup cleanup is conservative and runs in the background
+                    // so a large ROMs folder cannot delay LaunchBox start-up.
+                    var cleanupSettings = RommPluginStorage.Load();
+                    if (cleanupSettings != null && cleanupSettings.CleanupOnStartup)
+                    {
+                        _ = System.Threading.Tasks.Task.Run(() =>
+                            RommCleanupCoordinator.RunAutomatic(
+                                cleanupSettings,
+                                queueService,
+                                RommPaths.PluginFolder,
+                                RommCleanupTrigger.Startup));
+                    }
                 }
                 catch (Exception ex)
                 {
-                    RommLogger.LogError("[RommPlugin] Startup repair error: " + ex);
+                    RommLogger.LogError("[RommPlugin] Startup repair/cleanup error: " + ex);
                 }
 
                 try

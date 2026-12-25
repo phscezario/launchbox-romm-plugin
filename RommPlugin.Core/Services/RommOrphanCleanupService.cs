@@ -15,6 +15,12 @@ namespace RommPlugin.Core.Services
         /// <summary>Paths removed by the cleanup pass.</summary>
         public List<string> Removed { get; } = new List<string>();
 
+        /// <summary>Paths that a dry-run would remove (never deleted).</summary>
+        public List<string> Planned { get; } = new List<string>();
+
+        /// <summary>Bytes freed (or that would be freed in a dry-run).</summary>
+        public long BytesFreed { get; set; }
+
         /// <summary>Number of removed paths.</summary>
         public int TotalRemoved => Removed.Count;
     }
@@ -22,8 +28,10 @@ namespace RommPlugin.Core.Services
     /// <summary>
     /// Removes leftover artifacts from failed or partial install/uninstall attempts.
     /// Two modes: scoped (a single game, used on every install/uninstall) and full
-    /// (plugin-owned temp patterns only, used by the Game Manager Clear button).
-    /// Never deletes another game's files and never escapes <c>romsRoot</c>.
+    /// (conservative plugin-owned temp patterns, used by automatic sweeps and the
+    /// explicit Fix Installation flow). The Game Manager Clear button is list-only
+    /// and never sweeps disk. Never deletes another game's files and never escapes
+    /// <c>romsRoot</c>.
     /// </summary>
     public static class RommOrphanCleanupService
     {
@@ -106,6 +114,35 @@ namespace RommPlugin.Core.Services
                 RommLogger.Log($"[Cleanup] Game {gameId} '{title}': removed {result.TotalRemoved} leftover(s): {string.Join(", ", result.Removed)}");
 
             return result;
+        }
+
+        /// <summary>
+        /// Lightweight cleanup after a successful install: removes the game's
+        /// leftover .part file and stale staging dirs next to the installed
+        /// path. The installed content itself is never touched.
+        /// </summary>
+        public static OrphanCleanupResult CleanAfterInstall(
+            string romsRoot,
+            int gameId,
+            string title,
+            string installedPath,
+            string partFilePath,
+            TimeSpan? staleTempAge = null)
+        {
+            // extractDir is only used as a reference to find sibling staging
+            // dirs; deleteExtractDir:false guarantees the installed path itself
+            // is never removed.
+            return CleanInstallAttempt(
+                romsRoot,
+                gameId,
+                title,
+                null,
+                installedPath,
+                false,
+                partFilePath,
+                null,
+                false,
+                staleTempAge);
         }
 
         /// <summary>

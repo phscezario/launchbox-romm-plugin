@@ -6,11 +6,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using RommPlugin.ApiClient;
+using RommPlugin.Core;
 using RommPlugin.Core.Constants;
+using RommPlugin.Core.Decisions;
 using RommPlugin.Core.Helpers;
 using RommPlugin.Core.Logging;
 using RommPlugin.Core.Locale;
 using RommPlugin.Core.Models;
+using RommPlugin.Core.Services;
 using RommPlugin.Core.Storage;
 using RommPlugin.Helpers;
 using RommPlugin.UI.Forms;
@@ -340,6 +343,15 @@ namespace RommPlugin.Services
 
                             serverGameIds.Add(rommGame.Id);
 
+                            // Repair stale folder flags/file extensions for games
+                            // created by older versions. RomM's has_multiple_files
+                            // is not a folder signal; fs_extension is.
+                            if (localGamesById.TryGetValue(rommGame.Id, out var layoutGame)
+                                && ReconcileGameLayout(layoutGame, rommGame))
+                            {
+                                hasChanges = true;
+                            }
+
                             var remoteHash = RommMetadataComparer.ComputeRemoteMetadataHash(rommGame);
 
                             if (localGamesById.TryGetValue(rommGame.Id, out var existingGame))
@@ -424,12 +436,13 @@ namespace RommPlugin.Services
 
                                 game.Platform = platform.Name;
 
-                                var isFolderGame = rommGame.HasMultipleFiles;
+                                var isFolderGame = GameLayoutDecider.IsServerFolderGame(rommGame.FsName, rommGame.FsExtension);
 
                                 RommGameHelpers.SetCustomField(game, GameCustomFields.GameId, rommGame.Id.ToString());
                                 RommGameHelpers.SetCustomField(game, GameCustomFields.PlatformId, rommPlatform.Id.ToString());
                                 RommGameHelpers.SetCustomField(game, GameCustomFields.RemotePath, rommGame.FsPath ?? "");
                                 RommGameHelpers.SetCustomField(game, GameCustomFields.FileName, rommGame.FsName);
+                                RommGameHelpers.SetCustomField(game, GameCustomFields.FileExtension, rommGame.FsExtension ?? "");
                                 RommGameHelpers.SetCustomField(game, GameCustomFields.IsFolderGame, isFolderGame.ToString());
 
                                 game.Installed = game.Installed != null ? game.Installed : false;
@@ -544,10 +557,15 @@ namespace RommPlugin.Services
                         .Where(g => g.Platform != null && g.Platform.StartsWith(RommConstants.PlatformPrefix))
                         .ToList();
 
-                    if (newPlatforms.Count > 0)
+                    var hasLegacyPlaylists = HasLegacyInstalledPlaylists();
+
+                    if (newPlatforms.Count > 0 || hasLegacyPlaylists)
                     {
                         _hierarchyCli.LaunchHierarchyCli(platforms, rommGamesOnly, platformCategoryMap, false);
+                    }
 
+                    if (newPlatforms.Count > 0)
+                    {
                         try
                         {
                             var baseDirForCleanup = RommPaths.PluginFolder;
@@ -608,7 +626,7 @@ namespace RommPlugin.Services
 
                     RommLogger.Log($"Sync completed. Changes saved: {hasChanges}");
 
-                    if (!headless && newPlatforms.Count > 0 && !sameSelection)
+                    if (!headless && (hasLegacyPlaylists || (newPlatforms.Count > 0 && !sameSelection)))
                     {
                         using (var form = new RestartConfirmForm())
                         {
@@ -632,7 +650,152 @@ namespace RommPlugin.Services
             finally
             {
                 Interlocked.Exchange(ref _isRunning, 0);
+                RunAfterSyncCleanup();
             }
+        }
+
+        /// <summary>
+        /// Runs the conservative cleanup after a sync when enabled. Failures
+        /// here must never surface as sync failures.
+        /// </summary>
+        private static void RunAfterSyncCleanup()
+        {
+            try
+            {
+                var settings = RommPluginStorage.Load();
+                if (settings == null || !settings.CleanupAfterSync)
+                    return;
+
+                var queue = ServiceLocator.GetService<IDownloadQueueService>();
+                _ = Task.Run(() => RommCleanupCoordinator.RunAutomatic(
+                    settings,
+                    queue,
+                    RommPaths.PluginFolder,
+                    RommCleanupTrigger.AfterSync));
+            }
+            catch (Exception ex)
+            {
+                RommLogger.LogError($"[Cleanup] trigger=AfterSync: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Recomputes the folder flag and stored extension for an existing game
+        /// from the server metadata. Returns true when a field changed. This is
+        /// the repair pass that fixes the 121 zips wrongly stamped as folders and
+        /// the extensionless files wrongly stamped as files by older versions.
+        /// </summary>
+        private static bool ReconcileGameLayout(Unbroken.LaunchBox.Plugins.Data.IGame game, RommGame rommGame)
+        {
+            if (game == null || rommGame == null)
+                return false;
+
+            var changed = false;
+
+            var expectedFolder = GameLayoutDecider.IsServerFolderGame(rommGame.FsName, rommGame.FsExtension);
+            var currentFolder = RommGameHelpers.GetCustomField(game, GameCustomFields.IsFolderGame);
+            if (!string.Equals(currentFolder, expectedFolder.ToString(), StringComparison.OrdinalIgnoreCase))
+            {
+                RommGameHelpers.SetCustomField(game, GameCustomFields.IsFolderGame, expectedFolder.ToString());
+                RommLogger.Log($"[Repair] Game {rommGame.Id} '{rommGame.Name}': folder flag {currentFolder ?? "(null)"} -> {expectedFolder} (fs_extension='{rommGame.FsExtension}')");
+                changed = true;
+            }
+
+            var expectedExtension = rommGame.FsExtension ?? "";
+            var currentExtension = RommGameHelpers.GetCustomField(game, GameCustomFields.FileExtension);
+            if (!string.Equals(currentExtension ?? "", expectedExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                RommGameHelpers.SetCustomField(game, GameCustomFields.FileExtension, expectedExtension);
+                changed = true;
+            }
+
+            // Keep the file name in step with the server when it is missing or
+            // differs, without breaking unchanged rows.
+            var expectedName = rommGame.FsName ?? "";
+            var currentName = RommGameHelpers.GetCustomField(game, GameCustomFields.FileName);
+            if (!string.Equals(currentName ?? "", expectedName, StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(expectedName))
+            {
+                RommGameHelpers.SetCustomField(game, GameCustomFields.FileName, expectedName);
+                changed = true;
+            }
+
+            return changed;
+        }
+
+        /// <summary>
+        /// True when LaunchBox still holds the "Installed" / "Installed Games"
+        /// playlists generated by older plugin versions. Used to run the
+        /// hierarchy CLI even when no new platform was added, so the stale
+        /// playlists are removed on the next sync.
+        /// </summary>
+        private static bool HasLegacyInstalledPlaylists()
+        {
+            try
+            {
+                var dataDir = Path.GetFullPath(Path.Combine(RommPaths.PluginFolder, "..", "..", "Data"));
+                var playlistsDir = Path.Combine(dataDir, "Playlists");
+                if (!Directory.Exists(playlistsDir))
+                    return false;
+
+                var existingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var diskStateKnown = true;
+
+                foreach (var file in Directory.GetFiles(playlistsDir, "*.xml"))
+                {
+                    try
+                    {
+                        var doc = System.Xml.Linq.XDocument.Load(file);
+                        var playlist = doc.Root?.Element("Playlist");
+                        var playlistId = (string)playlist?.Element("PlaylistId");
+
+                        var filters = doc.Root?.Elements("PlaylistFilter")
+                            .Select(f => new PlaylistFilterInfo(
+                                (string)f.Element("FieldKey"),
+                                (string)f.Element("ComparisonTypeKey")))
+                            .ToList() ?? new List<PlaylistFilterInfo>();
+
+                        if (LegacyPlaylistDecider.IsLegacyInstalledPlaylist(
+                            (string)playlist?.Element("Name"), filters))
+                        {
+                            RommLogger.Log($"Legacy installed playlist found: {Path.GetFileName(file)}");
+                            return true;
+                        }
+
+                        if (!string.IsNullOrEmpty(playlistId))
+                            existingIds.Add(playlistId);
+                    }
+                    catch (Exception ex)
+                    {
+                        diskStateKnown = false;
+                        RommLogger.Log($"Legacy playlist check skipped '{Path.GetFileName(file)}': {ex.Message}");
+                    }
+                }
+
+                // Links left behind after the playlist files were deleted (for
+                // example by hand) also need the CLI to run.
+                if (!diskStateKnown)
+                    return false;
+
+                var parentsPath = Path.Combine(dataDir, "Parents.xml");
+                if (!File.Exists(parentsPath))
+                    return false;
+
+                var parents = System.Xml.Linq.XDocument.Load(parentsPath);
+                return parents.Root.Elements("Parent").Any(p => LegacyPlaylistDecider.ShouldRemoveLink(
+                    (string)p.Element("PlaylistId"),
+                    (string)p.Element("PlatformName"),
+                    (string)p.Element("PlatformCategoryName"),
+                    (string)p.Element("ParentPlatformCategoryName"),
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                    existingIds));
+            }
+            catch (Exception ex)
+            {
+                RommLogger.Log($"Legacy playlist check failed: {ex.Message}");
+            }
+
+            return false;
         }
 
         /// <inheritdoc/>

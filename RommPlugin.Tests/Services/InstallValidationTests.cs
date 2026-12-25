@@ -61,7 +61,23 @@ namespace RommPlugin.Tests.Services
             var file = Path.GetTempFileName();
             try
             {
+                File.WriteAllText(file, "rom");
                 Assert.True(InstallValidation.IsFileInstallValid(file));
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+        }
+
+        [Fact]
+        public void FileInstall_Invalid_WhenFileIsEmpty()
+        {
+            var file = Path.GetTempFileName();
+            try
+            {
+                // A zero-byte leftover must never count as installed.
+                Assert.False(InstallValidation.IsFileInstallValid(file));
             }
             finally
             {
@@ -108,9 +124,24 @@ namespace RommPlugin.Tests.Services
         }
 
         [Fact]
-        public void IsFolderGameEffective_FlagTrue_Wins()
+        public void IsFolderGameEffective_ZipName_IsFile_EvenWithFolderFlag()
         {
-            Assert.True(InstallValidation.IsFolderGameEffective(true, "R:\\Roms", "PS3", "game.zip"));
+            // RomM reports has_multiple_files for ordinary single-zip games
+            // (PS1/Saturn/arcade), so a stale true flag must not win over an
+            // explicit .zip name.
+            Assert.False(InstallValidation.IsFolderGameEffective(true, "R:\\Roms", "PS3", "game.zip"));
+        }
+
+        [Fact]
+        public void IsFolderGameEffective_ExplicitExtension_IsFile()
+        {
+            Assert.False(InstallValidation.IsFolderGameEffective(true, "R:\\Roms", "PS3", "Game", "zip"));
+        }
+
+        [Fact]
+        public void IsFolderGameEffective_FlagTrue_Extensionless_IsFolder()
+        {
+            Assert.True(InstallValidation.IsFolderGameEffective(true, "R:\\Roms", "PS3", "Drakengard 3"));
         }
 
         [Fact]

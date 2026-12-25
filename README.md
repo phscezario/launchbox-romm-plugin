@@ -89,14 +89,22 @@ A unified game management form with download queue support:
 
 - Download queue with up to 5 concurrent downloads
 - Resume interrupted downloads (HTTP Range headers)
-- Automatic retry (5 attempts with exponential backoff)
+- Automatic retry with cause-based backoff (transient 5xx/timeout retried; 404/403 permanent; `Retry-After` honoured)
 - Real-time speed and estimated time remaining
 - Uninstall selected or all installed games
 - Persistent state (downloads resume after restart)
 
 ### `_launchbox.json` Support
 
-Advanced LaunchBox integration via per-game `_launchbox.json`:
+Advanced LaunchBox integration via per-game `_launchbox.json`.
+
+> **Rule:** the plugin only extracts and configures a downloaded game when its
+> contents include `_launchbox.json`. Without it the file/zip is kept exactly as
+> downloaded and `ApplicationPath` points at that file — the plugin never guesses
+> an executable. A folder game on the server **must** ship `_launchbox.json`;
+> otherwise the install stops with `NeedsLaunchboxConfig` instead of producing a
+> broken or falsely "installed" game. See
+> [`docs/folder-games.md`](docs/folder-games.md).
 
 - Custom executable selection
 - Pre-loaders and post-loaders
@@ -137,8 +145,10 @@ If a sync is interrupted, the plugin saves the state and offers to resume on the
 ### Other Features
 
 - Internationalization: English and Portuguese (Brazil)
-- Automatic archive extraction during installation
-- Installed state detection with persistent tracking
+- Archive extraction during install **only when the archive contains `_launchbox.json`**
+- Installed state detection with persistent tracking and validation (a folder without `_launchbox.json` or a missing/empty file is never reported as installed)
+- Explicit orphan cleanup (menu/Settings **Fix Installation**, per-game **Verify Installation** in the Game Manager and CLI, with dry-run) for leftovers from failed downloads/extractions
+- Automatic conservative cleanup after installs, on startup and after sync (configurable in Settings)
 - Parents hierarchy fix (direct `Parents.xml` manipulation)
 - Automatic log cleanup with configurable retention
 - Force full resync option
@@ -294,14 +304,22 @@ Um formulário unificado com suporte a fila de downloads:
 
 - Fila de downloads com até 5 downloads simultâneos
 - Retomada de downloads interrompidos (HTTP Range headers)
-- Retry automático (5 tentativas com backoff exponencial)
+- Retry automático com backoff por causa (5xx/timeout transitórios; 404/403 permanentes; `Retry-After` respeitado)
 - Velocidade em tempo real e tempo estimado restante
 - Desinstalar jogos selecionados ou todos
 - Estado persistente (downloads retomam após reinício)
 
 ### Suporte ao `_launchbox.json`
 
-Integração avançada via `_launchbox.json` por jogo:
+Integração avançada via `_launchbox.json` por jogo.
+
+> **Regra:** o plugin só extrai e configura um jogo baixado quando o conteúdo
+> inclui `_launchbox.json`. Sem ele, o arquivo/zip é mantido exatamente como
+> baixado e o `ApplicationPath` aponta para esse arquivo — o plugin nunca
+> adivinha um executável. Um jogo de pasta no servidor **precisa** incluir
+> `_launchbox.json`; caso contrário a instalação para com
+> `NeedsLaunchboxConfig` em vez de criar um jogo quebrado ou falsamente
+> "instalado". Veja [`docs/folder-games.md`](docs/folder-games.md).
 
 - Seleção personalizada de executável
 - Pre-loaders e pós-loaders
@@ -342,8 +360,10 @@ Se uma sincronização for interrompida, o plugin salva o estado e oferece retom
 ### Outras Funcionalidades
 
 - Internacionalização: Inglês e Português (Brasil)
-- Extração automática de arquivos compactados
-- Detecção de estado de instalação com persistência
+- Extração de arquivos compactados **somente quando o arquivo contém `_launchbox.json`**
+- Detecção de estado de instalação com persistência e validação (pasta sem `_launchbox.json` ou arquivo ausente/vazio nunca aparece como instalado)
+- Limpeza explícita de órfãos (**Corrigir Instalações** no menu/Configurações, **Verificar Instalação** por jogo no Gerenciador de Jogos e CLI, com dry-run) para sobras de downloads/extrações que falharam
+- Limpeza conservadora automática após instalações, ao iniciar e após sincronizações (configurável nas Configurações)
 - Correção da hierarquia de Parents (manipulação direta do `Parents.xml`)
 - Limpeza automática de logs com retenção configurável
 - Opção de re-sincronização completa

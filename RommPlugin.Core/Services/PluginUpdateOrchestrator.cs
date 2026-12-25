@@ -9,6 +9,20 @@ using RommPlugin.Core.Models;
 namespace RommPlugin.Core.Services
 {
     /// <summary>
+    /// Outcome of a startup update flow. Callers must stop other startup work
+    /// only when the updater was actually launched, because that path exits the
+    /// current process (and would otherwise kill a running sync).
+    /// </summary>
+    public enum StartupUpdateOutcome
+    {
+        /// <summary>No update is being applied; normal startup work should continue.</summary>
+        Continue,
+
+        /// <summary>The updater was launched and the current process is exiting.</summary>
+        Applying
+    }
+
+    /// <summary>
     /// Owns the plugin self-update flow (check, prompt, download, apply or
     /// defer). Pure Core logic: all user interaction goes through
     /// <see cref="IUpdatePrompts"/>, and the static update services are
@@ -63,8 +77,13 @@ namespace RommPlugin.Core.Services
         /// stale pending (not newer than installed, e.g. after a manual update)
         /// is cleaned up silently so the prompt loop ends.
         /// </summary>
-        /// <returns><c>true</c> if a pending update was found (and handled); otherwise, <c>false</c>.</returns>
-        public bool HandlePendingOnStartup()
+        /// <returns>
+        /// <see cref="StartupUpdateOutcome.Applying"/> when the updater was
+        /// launched (the process is exiting); otherwise
+        /// <see cref="StartupUpdateOutcome.Continue"/> so the remaining startup
+        /// work (pending installs, repair and auto sync) can run.
+        /// </returns>
+        public StartupUpdateOutcome HandlePendingOnStartup()
         {
             try
             {
@@ -73,11 +92,11 @@ namespace RommPlugin.Core.Services
                     RommLogger.Log("Previous update attempt failed. Showing one-shot info and cleaning up.");
                     _prompts.ShowInfo(LocaleManager.Get("update.apply_failed"));
                     _cleanupUpdateDir();
-                    return true;
+                    return StartupUpdateOutcome.Continue;
                 }
 
                 if (!_hasPendingUpdate())
-                    return false;
+                    return StartupUpdateOutcome.Continue;
 
                 var version = _getPendingVersion() ?? "?";
 
@@ -85,7 +104,7 @@ namespace RommPlugin.Core.Services
                 {
                     RommLogger.Log($"Pending update {version} is not newer than installed. Cleaning up without prompting.");
                     _cleanupUpdateDir();
-                    return true;
+                    return StartupUpdateOutcome.Continue;
                 }
                 var message = string.Format(LocaleManager.Get("update.pending_message"), version);
 
@@ -96,21 +115,23 @@ namespace RommPlugin.Core.Services
                     LocaleManager.Get("update.restart_later")))
                 {
                     RommLogger.Log("Applying pending update: " + version);
-                    if (!_applyPendingUpdate())
-                        _prompts.ShowInfo(LocaleManager.Get("update.apply_failed"));
+                    if (_applyPendingUpdate())
+                        return StartupUpdateOutcome.Applying;
+
+                    _prompts.ShowInfo(LocaleManager.Get("update.apply_failed"));
                 }
                 else
                 {
-                    RommLogger.Log("User deferred pending update. Will ask again on next startup.");
+                    RommLogger.Log("User deferred pending update. Continuing startup; it will be offered again on next launch.");
                 }
 
-                return true;
+                return StartupUpdateOutcome.Continue;
             }
             catch (Exception ex)
             {
                 RommLogger.LogError("Failed to handle pending update: " + ex.Message);
                 _cleanupUpdateDir();
-                return true;
+                return StartupUpdateOutcome.Continue;
             }
         }
 
@@ -143,20 +164,26 @@ namespace RommPlugin.Core.Services
         /// Automatic update check run on LaunchBox startup. Silent when there is
         /// nothing to do; prompts only when a newer version is found.
         /// </summary>
-        public async Task CheckAndPromptOnStartupAsync()
+        /// <returns>
+        /// <see cref="StartupUpdateOutcome.Applying"/> when the updater was
+        /// launched (the process is exiting); otherwise
+        /// <see cref="StartupUpdateOutcome.Continue"/>.
+        /// </returns>
+        public async Task<StartupUpdateOutcome> CheckAndPromptOnStartupAsync()
         {
             try
             {
                 var result = await _checkForUpdateAsync().ConfigureAwait(true);
 
                 if (!result.UpdateAvailable)
-                    return;
+                    return StartupUpdateOutcome.Continue;
 
-                await PromptDownloadAndApplyAsync(result, quietNoAsset: true).ConfigureAwait(true);
+                return await PromptDownloadAndApplyAsync(result, quietNoAsset: true).ConfigureAwait(true);
             }
             catch (Exception ex)
             {
                 RommLogger.LogError("Update check failed: " + ex.Message);
+                return StartupUpdateOutcome.Continue;
             }
         }
 
@@ -187,7 +214,7 @@ namespace RommPlugin.Core.Services
             }
         }
 
-        private async Task PromptDownloadAndApplyAsync(UpdateCheckResult result, bool quietNoAsset)
+        private async Task<StartupUpdateOutcome> PromptDownloadAndApplyAsync(UpdateCheckResult result, bool quietNoAsset)
         {
             var version = result.LatestVersion != null ? result.LatestVersion.ToString(3) : "?";
             var currentVersion = result.CurrentVersion != null ? result.CurrentVersion.ToString(3) : "?";
@@ -197,7 +224,7 @@ namespace RommPlugin.Core.Services
                 RommLogger.Log("No ZIP asset found for update " + version);
                 if (!quietNoAsset)
                     _prompts.ShowInfo(LocaleManager.Get("update.no_asset"));
-                return;
+                return StartupUpdateOutcome.Continue;
             }
 
             var message = string.Format(LocaleManager.Get("update.available"), version, currentVersion);
@@ -217,7 +244,7 @@ namespace RommPlugin.Core.Services
                 LocaleManager.Get("update.restart_later")))
             {
                 RommLogger.Log("User chose to be reminded of update " + version + " on next launch.");
-                return;
+                return StartupUpdateOutcome.Continue;
             }
 
             RommLogger.Log("Downloading update: " + result.ZipAsset.Name);
@@ -226,7 +253,7 @@ namespace RommPlugin.Core.Services
             if (!downloaded)
             {
                 _prompts.ShowInfo(LocaleManager.Get("update.download_failed"));
-                return;
+                return StartupUpdateOutcome.Continue;
             }
 
             var applyMessage = string.Format(LocaleManager.Get("update.downloaded"), version);
@@ -238,13 +265,17 @@ namespace RommPlugin.Core.Services
                 LocaleManager.Get("update.restart_later")))
             {
                 RommLogger.Log("User chose to apply update now: " + version);
-                if (!_applyPendingUpdate())
-                    _prompts.ShowInfo(LocaleManager.Get("update.apply_failed"));
+                if (_applyPendingUpdate())
+                    return StartupUpdateOutcome.Applying;
+
+                _prompts.ShowInfo(LocaleManager.Get("update.apply_failed"));
             }
             else
             {
                 RommLogger.Log("User chose to apply update " + version + " on next startup.");
             }
+
+            return StartupUpdateOutcome.Continue;
         }
     }
 }

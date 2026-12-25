@@ -72,6 +72,7 @@ namespace RommPlugin.Core.Services
                     existing.RemotePath = record.RemotePath;
                     existing.FileName = record.FileName;
                     existing.InstalledPath = record.InstalledPath;
+                    existing.Layout = record.Layout;
                     existing.InstalledAt = record.InstalledAt;
                     existing.UninstalledAt = null;
                 }

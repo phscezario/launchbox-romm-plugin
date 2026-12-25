@@ -19,7 +19,7 @@ namespace RommPlugin.Tests.Services
             Directory.CreateDirectory(_root);
             _stateFile = Path.Combine(_root, "download-state.json");
             // Discard port: connection refused instantly, no network in tests.
-            _service = new DownloadQueueService(_stateFile, _root, "http://127.0.0.1:9/");
+            _service = new DownloadQueueService(_stateFile, _root, "http://127.0.0.1:9/", 5, autoRetryTransient: false);
         }
 
         public void Dispose()
@@ -332,7 +332,9 @@ namespace RommPlugin.Tests.Services
             return new DownloadQueueService(
                 Path.Combine(_root, "download-state.json"),
                 _root,
-                "http://127.0.0.1:9/");
+                "http://127.0.0.1:9/",
+                5,
+                autoRetryTransient: false);
         }
 
         private void WaitForStatus(int gameId, DownloadStatus status)

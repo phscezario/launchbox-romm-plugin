@@ -9,6 +9,7 @@ namespace RommPlugin.Core.Decisions
         public int GameId { get; set; }
         public DownloadStatus TargetStatus { get; set; }
         public string Error { get; set; }
+        public string ErrorCode { get; set; }
     }
 
     /// <summary>
@@ -47,7 +48,8 @@ namespace RommPlugin.Core.Decisions
                 {
                     GameId = item.GameId,
                     TargetStatus = fileItem.Status,
-                    Error = fileItem.Error
+                    Error = fileItem.Error,
+                    ErrorCode = fileItem.ErrorCode
                 });
             }
 

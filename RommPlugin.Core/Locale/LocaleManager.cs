@@ -132,6 +132,19 @@ namespace RommPlugin.Core.Locale
         }
 
         /// <summary>
+        /// Gets the translated string for the specified key, or <paramref name="fallback"/>
+        /// when the key is missing from both the selected language and English.
+        /// Useful for menu captions that must never render as an empty/placeholder label.
+        /// </summary>
+        public static string GetOrDefault(string key, string fallback)
+        {
+            var value = Get(key);
+            return string.IsNullOrWhiteSpace(value) || value == "[" + key + "]"
+                ? fallback
+                : value;
+        }
+
+        /// <summary>
         /// Gets the translated string for the specified key and formats it with the provided arguments.
         /// Uses <see cref="string.Format(string, object[])"/> for placeholder substitution.
         /// </summary>

@@ -26,6 +26,7 @@ namespace RommPlugin.Services
 
             fields.TryGetValue(GameCustomFields.RemotePath, out var remotePath);
             fields.TryGetValue(GameCustomFields.FileName, out var fileName);
+            fields.TryGetValue(GameCustomFields.FileExtension, out var fileExtension);
             fields.TryGetValue(GameCustomFields.IsFolderGame, out var folderFlag);
 
             return new GameFieldSnapshot
@@ -36,6 +37,7 @@ namespace RommPlugin.Services
                 Genre = game.Genres?.FirstOrDefault(),
                 RemotePath = remotePath,
                 FileName = fileName,
+                FileExtension = fileExtension,
                 FolderFlagValue = folderFlag,
             };
         }
