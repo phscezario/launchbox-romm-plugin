@@ -44,6 +44,20 @@ All plugin settings are stored in `settings.json` inside the plugin folder. A te
 |-------|------|---------|-------------|
 | `ProcessPendingOnStartup` | bool | `true` | Auto-process pending install/uninstall events on LaunchBox startup |
 
+### Cleanup
+
+Automatic cleanup is always conservative: it removes plugin-owned staging dirs,
+unowned stale `.part` files and old `download-state.*.tmp` files. It never
+deletes installed games and skips while a download/install is active. Files from
+`Failed`/`Cancelled` queue rows are kept for retry and are removed only by the
+explicit **Fix Installation** flow (menu, Settings or `--fix-installations`).
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `CleanupAfterInstall` | bool | `true` | Remove the game's leftover `.part` and stale staging dirs after a successful install |
+| `CleanupOnStartup` | bool | `true` | Run a conservative sweep in the background after LaunchBox starts |
+| `CleanupAfterSync` | bool | `true` | Run a conservative sweep after each sync finishes |
+
 ### Logging
 
 | Field | Type | Default | Description |

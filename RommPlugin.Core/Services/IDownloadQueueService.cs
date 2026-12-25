@@ -96,6 +96,17 @@ namespace RommPlugin.Core.Services
         void MarkInstallFailed(int gameId, string error);
 
         /// <summary>
+        /// Marks a downloaded item as having failed during installation, storing a
+        /// structured machine-readable <paramref name="errorCode"/> alongside the
+        /// message. A terminal verdict already recorded on the item is preserved
+        /// instead of being overwritten with a generic failure.
+        /// </summary>
+        /// <param name="gameId">The RomM game ID of the item.</param>
+        /// <param name="error">Description of the installation failure.</param>
+        /// <param name="errorCode">Machine-readable error code (marker or failure reason).</param>
+        void MarkInstallFailed(int gameId, string error, string errorCode);
+
+        /// <summary>
         /// Retries a failed installation by resetting the item to the waiting-for-install state.
         /// </summary>
         /// <param name="gameId">The RomM game ID to retry installation for.</param>
@@ -106,6 +117,14 @@ namespace RommPlugin.Core.Services
         /// </summary>
         /// <param name="gameId">The RomM game ID to retry downloading.</param>
         void Retry(int gameId);
+
+        /// <summary>
+        /// Explicit user override for a terminal-blocked item: clears the terminal
+        /// marker and re-queues a full download. Only called after confirming that
+        /// the archive was fixed on the server.
+        /// </summary>
+        /// <param name="gameId">The RomM game ID to force re-download.</param>
+        void ForceRetry(int gameId);
 
         /// <summary>
         /// Persists the current download queue state to disk.

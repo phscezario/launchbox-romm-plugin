@@ -111,6 +111,17 @@ namespace RommPlugin.Core.Services
                 // the next open.
                 _removedIds.Remove(gameId);
 
+                // A terminal verdict (server-side archive/config problem) is only
+                // cleared by an explicit user force-retry: sync, repair and
+                // startup re-enqueueing must never reset it into a fresh download.
+                if (_items.Any(i => i.GameId == gameId && RetryPolicy.IsTerminalBlocked(i)))
+                    return;
+
+                // Same protection when the verdict lives only in the shared file.
+                var diskItems = ReadStateItems();
+                if (diskItems != null && diskItems.Any(i => i.GameId == gameId && RetryPolicy.IsTerminalBlocked(i)))
+                    return;
+
                 _items.RemoveAll(i => i.GameId == gameId &&
                     (i.Status == DownloadStatus.Failed ||
                      i.Status == DownloadStatus.Installed));
@@ -308,7 +319,7 @@ namespace RommPlugin.Core.Services
             long totalBytes;
 
             using (var request = new HttpRequestMessage(HttpMethod.Get,
-                $"/api/roms/download?rom_ids={item.GameId}"))
+                DownloadEndpoint.ForGame(item.GameId, item.FsName)))
             {
                 if (existingBytes > 0)
                 {
@@ -464,6 +475,35 @@ namespace RommPlugin.Core.Services
                     "downloaded archive is unreadable (corrupt/truncated)");
                 SaveState();
                 return;
+            }
+
+            // Legacy bulk-download wrappers are normalized right away so the
+            // install pass and persisted state never point at an envelope.
+            if (finalPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                var wrapper = WrapperArchiveRepair.Inspect(finalPath, item.FsName);
+                if (wrapper.IsWrapper)
+                {
+                    var repair = WrapperArchiveRepair.Unwrap(finalPath, item.FsName);
+                    if (repair.IsWrapper && repair.Success)
+                    {
+                        RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': unwrapped legacy wrapper '{finalPath}' -> '{repair.FinalPath}'");
+                        finalPath = repair.FinalPath;
+                        item.FilePath = finalPath;
+                    }
+                    else if (repair.IsWrapper)
+                    {
+                        item.Status = DownloadStatus.Failed;
+                        item.Error = $"Wrapper archive could not be unwrapped: {repair.Error}";
+                        item.ErrorCode = "WrapperUnwrapFailed";
+                        item.NextRetryAt = null;
+                        item.CompletedAt = DateTime.UtcNow;
+                        item.StatusUpdatedAt = DateTime.UtcNow;
+                        SaveState();
+                        ItemStateChanged?.Invoke(item);
+                        return;
+                    }
+                }
             }
 
             item.Status = DownloadStatus.WaitingInstall;
@@ -714,11 +754,15 @@ namespace RommPlugin.Core.Services
         {
             lock (_lock)
             {
+                // Terminal-blocked rows keep their marker until the user explicitly
+                // forces a re-download; clearing them would let the next sync or
+                // repair silently re-queue a game the server cannot install.
                 var toRemove = _items.Where(i =>
-                    i.Status == DownloadStatus.Completed ||
-                    i.Status == DownloadStatus.Installed ||
-                    i.Status == DownloadStatus.Failed ||
-                    i.Status == DownloadStatus.Cancelled).ToList();
+                    !RetryPolicy.IsTerminalBlocked(i) &&
+                    (i.Status == DownloadStatus.Completed ||
+                     i.Status == DownloadStatus.Installed ||
+                     i.Status == DownloadStatus.Failed ||
+                     i.Status == DownloadStatus.Cancelled)).ToList();
 
                 foreach (var item in toRemove)
                 {
@@ -731,10 +775,11 @@ namespace RommPlugin.Core.Services
                 }
 
                 _items.RemoveAll(i =>
-                    i.Status == DownloadStatus.Completed ||
-                    i.Status == DownloadStatus.Installed ||
-                    i.Status == DownloadStatus.Failed ||
-                    i.Status == DownloadStatus.Cancelled);
+                    !RetryPolicy.IsTerminalBlocked(i) &&
+                    (i.Status == DownloadStatus.Completed ||
+                     i.Status == DownloadStatus.Installed ||
+                     i.Status == DownloadStatus.Failed ||
+                     i.Status == DownloadStatus.Cancelled));
             }
 
             SaveState();
@@ -766,6 +811,15 @@ namespace RommPlugin.Core.Services
         /// <inheritdoc/>
         public void MarkInstallFailed(int gameId, string error)
         {
+            // Callers that only have the textual error still preserve a terminal
+            // marker when the string itself is one of the known markers.
+            var code = RetryPolicy.IsTerminalCode(error) ? error : "InstallFailed";
+            MarkInstallFailed(gameId, error, code);
+        }
+
+        /// <inheritdoc/>
+        public void MarkInstallFailed(int gameId, string error, string errorCode)
+        {
             lock (_lock)
             {
                 var item = _items.FirstOrDefault(i => i.GameId == gameId && i.Status == DownloadStatus.WaitingInstall);
@@ -773,8 +827,27 @@ namespace RommPlugin.Core.Services
                 {
                     item.Status = DownloadStatus.Failed;
                     item.StatusUpdatedAt = DateTime.UtcNow;
-                    item.Error = error;
-                    item.ErrorCode = error;
+
+                    var existingTerminal = RetryPolicy.IsTerminalCode(item.ErrorCode)
+                        ? item.ErrorCode
+                        : (RetryPolicy.IsTerminalCode(item.Error) ? item.Error : null);
+                    var incomingTerminal = RetryPolicy.IsTerminalCode(errorCode)
+                        || (!string.IsNullOrWhiteSpace(errorCode) && RetryPolicy.IsTerminalCode(errorCode.Trim()));
+
+                    if (existingTerminal == null)
+                    {
+                        item.Error = error;
+                        if (incomingTerminal)
+                            item.ErrorCode = errorCode;
+                        else if (!string.IsNullOrWhiteSpace(errorCode))
+                            item.ErrorCode = errorCode;
+                        else
+                            item.ErrorCode = "InstallFailed";
+                    }
+                    // When a terminal verdict already exists it is kept verbatim:
+                    // a generic "Install failed (check log)" from the reconcile path
+                    // must not erase the server-side diagnosis.
+
                     item.NextRetryAt = null;
                     // A failure is not a completion: leaving the old timestamp
                     // made the row look settled in the UI.
@@ -792,7 +865,9 @@ namespace RommPlugin.Core.Services
             lock (_lock)
             {
                 var item = _items.FirstOrDefault(i => i.GameId == gameId && (i.Status == DownloadStatus.Failed || i.Status == DownloadStatus.Cancelled));
-                if (item != null && !string.IsNullOrEmpty(item.FilePath) && File.Exists(item.FilePath))
+                if (item != null
+                    && !RetryPolicy.IsTerminalBlocked(item)
+                    && !string.IsNullOrEmpty(item.FilePath) && File.Exists(item.FilePath))
                 {
                     item.Status = DownloadStatus.WaitingInstall;
                     item.Error = null;
@@ -817,33 +892,62 @@ namespace RommPlugin.Core.Services
         }
 
         /// <inheritdoc/>
+        /// <inheritdoc/>
         public void Retry(int gameId)
         {
             lock (_lock)
             {
                 var item = _items.FirstOrDefault(i => i.GameId == gameId && (i.Status == DownloadStatus.Failed || i.Status == DownloadStatus.Cancelled));
-                if (item != null)
+                if (item != null && !RetryPolicy.IsTerminalBlocked(item))
                 {
-                    // Keep any existing .part: resume continues where it stopped.
-                    // Re-derive the counters from that file instead of trusting
-                    // stale values from the previous attempt.
-                    item.Status = DownloadStatus.Pending;
-                    item.Error = null;
-                    item.ErrorCode = null;
-                    item.NextRetryAt = null;
-                    item.RetryCount = 0;
-                    item.StatusUpdatedAt = DateTime.UtcNow;
-                    item.BytesReceived = PartLength(item);
-                    item.TotalBytes = 0;
-                    item.SpeedBytesPerSecond = 0;
-                    item.EstimatedTimeRemaining = TimeSpan.Zero;
-                    item.Cts?.Dispose();
-                    item.Cts = new CancellationTokenSource();
+                    ResetForRedownloadLocked(item);
                     ItemStateChanged?.Invoke(item);
                 }
             }
             SaveState();
             StartNext();
+        }
+
+        /// <inheritdoc/>
+        public void ForceRetry(int gameId)
+        {
+            DownloadItem item = null;
+            lock (_lock)
+            {
+                item = _items.FirstOrDefault(i => i.GameId == gameId && (i.Status == DownloadStatus.Failed || i.Status == DownloadStatus.Cancelled));
+                if (item != null)
+                {
+                    // Explicit user override: clear the terminal marker and all
+                    // attempt counters so a fixed server archive gets a clean
+                    // download.
+                    item.CorruptArchiveAttempts = 0;
+                    ResetForRedownloadLocked(item);
+                }
+            }
+
+            if (item == null) return;
+            SaveState();
+            ItemStateChanged?.Invoke(item);
+            StartNext();
+        }
+
+        private void ResetForRedownloadLocked(DownloadItem item)
+        {
+            // Keep any existing .part: resume continues where it stopped.
+            // Re-derive the counters from that file instead of trusting
+            // stale values from the previous attempt.
+            item.Status = DownloadStatus.Pending;
+            item.Error = null;
+            item.ErrorCode = null;
+            item.NextRetryAt = null;
+            item.RetryCount = 0;
+            item.StatusUpdatedAt = DateTime.UtcNow;
+            item.BytesReceived = PartLength(item);
+            item.TotalBytes = 0;
+            item.SpeedBytesPerSecond = 0;
+            item.EstimatedTimeRemaining = TimeSpan.Zero;
+            item.Cts?.Dispose();
+            item.Cts = new CancellationTokenSource();
         }
 
         /// <summary>
@@ -955,22 +1059,10 @@ namespace RommPlugin.Core.Services
         /// </summary>
         private List<DownloadItem> ReadStateItems()
         {
-            try
-            {
-                if (!File.Exists(_stateFilePath)) return new List<DownloadItem>();
-
-                var json = File.ReadAllText(_stateFilePath);
-                var state = JsonConvert.DeserializeObject<DownloadState>(json);
-                if (state == null) return null;
-
-                // "Items": null is a valid, empty queue (not an unreadable one):
-                // returning null here made SaveState skip forever.
-                return state.Items ?? new List<DownloadItem>();
-            }
-            catch
-            {
-                return null;
-            }
+            var read = DownloadStateIO.Read(_stateFilePath);
+            if (!read.Success) return null;
+            if (read.Missing) return new List<DownloadItem>();
+            return read.Items;
         }
 
         /// <inheritdoc/>
@@ -978,14 +1070,16 @@ namespace RommPlugin.Core.Services
         {
             try
             {
-                if (!File.Exists(_stateFilePath)) return;
-
-                var json = File.ReadAllText(_stateFilePath);
-                var state = JsonConvert.DeserializeObject<DownloadState>(json);
-                if (state?.Items == null)
+                var read = DownloadStateIO.Read(_stateFilePath);
+                if (!read.Success)
                 {
+                    RommLogger.LogError($"Failed to load download state: {read.Error}");
                     return;
                 }
+                if (read.Missing)
+                    return;
+
+                var state = read.State;
 
                 lock (_lock)
                 {
@@ -1047,6 +1141,11 @@ namespace RommPlugin.Core.Services
 
                         if (seen.TryGetValue(item.GameId, out var existing))
                         {
+                            // Never let a stale Pending row replace a terminal
+                            // server-side verdict already held in memory.
+                            if (RetryPolicy.IsTerminalBlocked(existing))
+                                continue;
+
                             if (item.Status == DownloadStatus.WaitingInstall ||
                                 (item.Status == DownloadStatus.Pending &&
                                  existing.Status == DownloadStatus.Failed))

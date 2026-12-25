@@ -245,7 +245,9 @@ namespace RommPlugin.Core.Models
                     case DownloadStatus.Completed:
                         return LocaleManager.Get("dm.status.completed");
                     case DownloadStatus.Failed:
-                        return LocaleManager.Get("dm.status.failed");
+                        return RommPlugin.Core.Decisions.RetryPolicy.IsTerminalBlocked(this)
+                            ? LocaleManager.Get("dm.status.blocked")
+                            : LocaleManager.Get("dm.status.failed");
                     case DownloadStatus.Cancelled:
                         return LocaleManager.Get("dm.status.cancelled");
                     case DownloadStatus.WaitingInstall:

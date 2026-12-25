@@ -68,5 +68,14 @@ namespace RommPlugin.Core.Models
 
         /// <summary>List of platform IDs selected by the user in the last sync session.</summary>
         public List<int> LastSelectedPlatformIds { get; set; } = new List<int>();
+
+        /// <summary>When true, cleans leftovers scoped to each game right after an install attempt.</summary>
+        public bool CleanupAfterInstall { get; set; } = true;
+
+        /// <summary>When true, runs a conservative orphan sweep in the background on LaunchBox startup.</summary>
+        public bool CleanupOnStartup { get; set; } = true;
+
+        /// <summary>When true, runs a conservative orphan sweep after a sync finishes.</summary>
+        public bool CleanupAfterSync { get; set; } = true;
     }
 }

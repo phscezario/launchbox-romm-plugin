@@ -107,7 +107,7 @@ namespace RommPlugin.Core.Services
                 else if (item.Status == DownloadStatus.Failed || item.Status == DownloadStatus.Cancelled)
                 {
                     AddFailedCandidate(failedArtifacts, options.RomsRoot, item.FilePath, "FailedDownload", false);
-                    AddFailedCandidate(failedArtifacts, options.RomsRoot, item.InstalledPath, "FailedInstall", true);
+                    AddFailedCandidate(failedArtifacts, options.RomsRoot, item.InstalledPath, "FailedInstall", false);
                     AddFailedCandidate(failedArtifacts, options.RomsRoot, item.PartFilePath, "FailedPart", false);
                 }
             }
@@ -188,8 +188,83 @@ namespace RommPlugin.Core.Services
                         continue;
                     if (IsUnderAny(candidate.Path, protectedPaths))
                         continue;
-                    AddEntry(plan, seen, candidate.Path, candidate.Reason, candidate.IsDirectory, options.RomsRoot);
+                    AddEntry(
+                        plan,
+                        seen,
+                        candidate.Path,
+                        candidate.Reason,
+                        Directory.Exists(candidate.Path),
+                        options.RomsRoot);
                 }
+            }
+
+            foreach (var entry in plan.Entries)
+                entry.Bytes = SafeSize(entry.Path, entry.IsDirectory);
+
+            return plan;
+        }
+
+        /// <summary>
+        /// Builds the cleanup plan for a single game's explicit leftover
+        /// artifacts only: files/parts referenced by that game's Failed or
+        /// Cancelled queue rows. Global staging scans are deliberately excluded;
+        /// active install records and active/successful queue paths are always
+        /// protected.
+        /// </summary>
+        public static OrphanCleanupPlan BuildForGame(OrphanCleanupOptions options, int gameId)
+        {
+            var plan = new OrphanCleanupPlan();
+            if (options == null)
+                return plan;
+
+            var protectedPaths = new List<string>();
+            foreach (var item in options.QueueItems ?? Enumerable.Empty<DownloadItem>())
+            {
+                if (item == null)
+                    continue;
+
+                // Paths referenced by another game's row are never touched, even
+                // when that other row is Failed/Cancelled: Verify acts only on
+                // the selected game's own leftovers.
+                if (item.GameId != gameId || IsActiveOrSuccessful(item.Status))
+                {
+                    AddProtected(protectedPaths, item.FilePath);
+                    AddProtected(protectedPaths, item.PartFilePath);
+                    AddProtected(protectedPaths, item.InstalledPath);
+                }
+            }
+
+            foreach (var record in options.InstalledRecords ?? Enumerable.Empty<InstalledGameRecord>())
+            {
+                if (record != null && !record.UninstalledAt.HasValue)
+                    AddProtected(protectedPaths, record.InstalledPath);
+            }
+
+            var candidates = new List<OrphanCleanupEntry>();
+            foreach (var item in options.QueueItems ?? Enumerable.Empty<DownloadItem>())
+            {
+                if (item == null || item.GameId != gameId)
+                    continue;
+                if (item.Status != DownloadStatus.Failed && item.Status != DownloadStatus.Cancelled)
+                    continue;
+
+                AddFailedCandidate(candidates, options.RomsRoot, item.FilePath, "FailedDownload", false);
+                AddFailedCandidate(candidates, options.RomsRoot, item.InstalledPath, "FailedInstall", false);
+                AddFailedCandidate(candidates, options.RomsRoot, item.PartFilePath, "FailedPart", false);
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var candidate in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(candidate.Path))
+                    continue;
+                if (!PathExists(candidate.Path))
+                    continue;
+                if (IsUnderAny(candidate.Path, protectedPaths))
+                    continue;
+
+                var isDirectory = !string.IsNullOrWhiteSpace(candidate.Path) && Directory.Exists(candidate.Path);
+                AddEntry(plan, seen, candidate.Path, candidate.Reason, isDirectory, options.RomsRoot);
             }
 
             foreach (var entry in plan.Entries)
@@ -319,16 +394,24 @@ namespace RommPlugin.Core.Services
             });
         }
 
+        /// <summary>
+        /// True when the path is, is inside, or contains a protected path. The
+        /// containment check keeps a directory candidate (for example a failed
+        /// extraction folder) from deleting an active file nested inside it.
+        /// </summary>
         private static bool IsUnderAny(string path, List<string> protectedPaths)
         {
             var full = SafeFullPath(path);
             if (full == null) return false;
+            var trimmedFull = full.TrimEnd('\\', '/');
 
             foreach (var root in protectedPaths)
             {
                 if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
                     return true;
                 if (full.StartsWith(root.TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (root.StartsWith(trimmedFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                     return true;
             }
 

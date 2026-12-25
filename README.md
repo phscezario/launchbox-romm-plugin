@@ -147,7 +147,8 @@ If a sync is interrupted, the plugin saves the state and offers to resume on the
 - Internationalization: English and Portuguese (Brazil)
 - Archive extraction during install **only when the archive contains `_launchbox.json`**
 - Installed state detection with persistent tracking and validation (a folder without `_launchbox.json` or a missing/empty file is never reported as installed)
-- Explicit orphan cleanup (menu, Game Manager and CLI, with dry-run) for leftovers from failed downloads/extractions
+- Explicit orphan cleanup (menu/Settings **Fix Installation**, per-game **Verify Installation** in the Game Manager and CLI, with dry-run) for leftovers from failed downloads/extractions
+- Automatic conservative cleanup after installs, on startup and after sync (configurable in Settings)
 - Parents hierarchy fix (direct `Parents.xml` manipulation)
 - Automatic log cleanup with configurable retention
 - Force full resync option
@@ -361,7 +362,8 @@ Se uma sincronização for interrompida, o plugin salva o estado e oferece retom
 - Internacionalização: Inglês e Português (Brasil)
 - Extração de arquivos compactados **somente quando o arquivo contém `_launchbox.json`**
 - Detecção de estado de instalação com persistência e validação (pasta sem `_launchbox.json` ou arquivo ausente/vazio nunca aparece como instalado)
-- Limpeza explícita de órfãos (menu, Gerenciador de Jogos e CLI, com dry-run) para sobras de downloads/extrações que falharam
+- Limpeza explícita de órfãos (**Corrigir Instalações** no menu/Configurações, **Verificar Instalação** por jogo no Gerenciador de Jogos e CLI, com dry-run) para sobras de downloads/extrações que falharam
+- Limpeza conservadora automática após instalações, ao iniciar e após sincronizações (configurável nas Configurações)
 - Correção da hierarquia de Parents (manipulação direta do `Parents.xml`)
 - Limpeza automática de logs com retenção configurável
 - Opção de re-sincronização completa

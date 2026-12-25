@@ -17,6 +17,9 @@ namespace RommPlugin.Tests.Models
             Assert.False(settings.ForceFullResync);
             Assert.False(settings.ForcePushToServer);
             Assert.Null(settings.LastAutoSyncAt);
+            Assert.True(settings.CleanupAfterInstall);
+            Assert.True(settings.CleanupOnStartup);
+            Assert.True(settings.CleanupAfterSync);
         }
 
         [Fact]
@@ -35,6 +38,9 @@ namespace RommPlugin.Tests.Models
                 Language = "pt-BR",
                 ForceFullResync = true,
                 ForcePushToServer = true,
+                CleanupAfterInstall = false,
+                CleanupOnStartup = false,
+                CleanupAfterSync = false,
             };
 
             var json = JsonConvert.SerializeObject(settings);
@@ -51,6 +57,9 @@ namespace RommPlugin.Tests.Models
             Assert.Equal("pt-BR", deserialized.Language);
             Assert.True(deserialized.ForceFullResync);
             Assert.True(deserialized.ForcePushToServer);
+            Assert.False(deserialized.CleanupAfterInstall);
+            Assert.False(deserialized.CleanupOnStartup);
+            Assert.False(deserialized.CleanupAfterSync);
         }
 
         [Fact]

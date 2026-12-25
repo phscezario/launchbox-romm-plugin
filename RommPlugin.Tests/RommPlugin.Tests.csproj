@@ -10,7 +10,7 @@
     <GenerateBindingRedirects>false</GenerateBindingRedirects>
     <GenerateBindingRedirectsFromRuntimeInfo>false</GenerateBindingRedirectsFromRuntimeInfo>
     <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
-    <NoWarn>$(NoWarn);NU1605</NoWarn>
+    <NoWarn>$(NoWarn);NU1605;MSB3836</NoWarn>
     <DebugType>None</DebugType>
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
@@ -41,6 +41,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RommPlugin.Core\RommPlugin.Core.csproj" />
+    <ProjectReference Include="..\RommPlugin.UI\RommPlugin.UI.csproj" />
     <ProjectReference Include="..\RommPlugin\RommPlugin.csproj" />
   </ItemGroup>
 

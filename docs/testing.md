@@ -71,6 +71,11 @@ RommPlugin.Tests/
     ├── RetryPolicyTests.cs
     ├── OrphanCleanupTests.cs
     ├── OrphanCleanupPlannerTests.cs
+    ├── RommCleanupCoordinatorTests.cs
+    ├── LocaleCoverageTests.cs
+    ├── LegacyWrapperRepairRunnerTests.cs
+    ├── PlatformXmlRepairTests.cs
+    ├── InstallationMaintenanceUiTests.cs
     └── LocaleManagerTests.cs
 ```
 

@@ -8,6 +8,7 @@ using System.Xml.Linq;
 using Newtonsoft.Json;
 using RommPlugin.Core.Constants;
 using RommPlugin.Core.Decisions;
+using RommPlugin.Core.Helpers;
 using RommPlugin.Core.Models;
 using RommPlugin.Core.Services;
 
@@ -55,7 +56,18 @@ namespace RommPlugin.CLI
                 Console.Error.WriteLine("       RommPlugin.CLI.exe --apply-update <updateDir> <pluginDir> <launchBoxExe>");
                 Console.Error.WriteLine("       RommPlugin.CLI.exe --reconcile-dry-run <pluginDir> <packageDir>");
                 Console.Error.WriteLine("       RommPlugin.CLI.exe --clean-orphans [pluginDir] [--dry-run]");
+                Console.Error.WriteLine("       RommPlugin.CLI.exe --repair-wrappers [pluginDir] [--dry-run]");
+                Console.Error.WriteLine("       RommPlugin.CLI.exe --fix-installations [pluginDir] [--dry-run]");
                 return 1;
+            }
+
+            if (args[0] == "--fix-installations")
+            {
+                var dryRun = args.Contains("--dry-run");
+                var pluginDir = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--"));
+                if (string.IsNullOrWhiteSpace(pluginDir))
+                    pluginDir = AppDomain.CurrentDomain.BaseDirectory;
+                return FixInstallations(pluginDir, dryRun);
             }
 
             if (args[0] == "--clean-orphans")
@@ -65,6 +77,15 @@ namespace RommPlugin.CLI
                 if (string.IsNullOrWhiteSpace(pluginDir))
                     pluginDir = AppDomain.CurrentDomain.BaseDirectory;
                 return CleanOrphans(pluginDir, dryRun);
+            }
+
+            if (args[0] == "--repair-wrappers")
+            {
+                var dryRun = args.Contains("--dry-run");
+                var pluginDir = args.Skip(1).FirstOrDefault(a => !a.StartsWith("--"));
+                if (string.IsNullOrWhiteSpace(pluginDir))
+                    pluginDir = AppDomain.CurrentDomain.BaseDirectory;
+                return RepairWrappers(pluginDir, dryRun);
             }
 
             if (args[0] == "--reconcile-dry-run" && args.Length >= 3)
@@ -1029,6 +1050,207 @@ namespace RommPlugin.CLI
         }
 
         /// <summary>
+        /// Repairs installed games saved from the old bulk-download endpoint,
+        /// where every single-file game arrived zipped inside a
+        /// <c>roms/&lt;platform&gt;/&lt;file&gt;</c> wrapper archive. Unwraps in place
+        /// and updates <c>installed-games.json</c> when the real file name
+        /// differs (for example <c>game.chd.zip</c> becomes <c>game.chd</c>).
+        /// <c>--dry-run</c> only prints what would be unwrapped.
+        /// </summary>
+        static int RepairWrappers(string pluginDir, bool dryRun)
+        {
+            try
+            {
+                Console.WriteLine("=== RomM Legacy Wrapper Archive Repair ===");
+                LogToFile($"RepairWrappers started: pluginDir={pluginDir}, dryRun={dryRun}");
+
+                if (!Directory.Exists(pluginDir))
+                {
+                    Console.Error.WriteLine($"Plugin directory not found: {pluginDir}");
+                    return 1;
+                }
+
+                var installedPath = Path.Combine(pluginDir, RommConstants.InstalledGamesFile);
+                if (!File.Exists(installedPath))
+                {
+                    Console.Error.WriteLine($"{RommConstants.InstalledGamesFile} not found: {installedPath}");
+                    return 2;
+                }
+
+                InstalledGamesFile file;
+                try
+                {
+                    file = JsonConvert.DeserializeObject<InstalledGamesFile>(File.ReadAllText(installedPath));
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"Could not read {RommConstants.InstalledGamesFile}: {ex.Message}");
+                    return 3;
+                }
+
+                if (file?.Games == null || file.Games.Count == 0)
+                {
+                    Console.WriteLine("No installed game records found.");
+                    return 0;
+                }
+
+                if (Process.GetProcessesByName("LaunchBox").Length > 0)
+                {
+                    Console.WriteLine("Warning: LaunchBox is running. Close it so your records are not overwritten while repairing.");
+                }
+
+                var summary = LegacyWrapperRepairRunner.RepairAll(file, dryRun, message =>
+                {
+                    Console.WriteLine(message);
+                    LogToFile(message);
+                }, pluginDir);
+
+                Console.WriteLine($"Scanned {summary.Inspected} file record(s): {summary.WrappersFound} legacy wrapper archive(s) found.");
+                if (dryRun)
+                {
+                    Console.WriteLine($"[dry-run] {summary.WrappersFound} archive(s) would be repaired. Nothing was changed.");
+                }
+                else
+                {
+                    Console.WriteLine($"Repaired {summary.Repaired} archive(s), {summary.Failed} failed.");
+                }
+
+                LogToFile($"RepairWrappers completed: scanned={summary.Inspected}, wrappers={summary.WrappersFound}, repaired={summary.Repaired}, failed={summary.Failed}, dryRun={dryRun}");
+                return summary.Failed > 0 ? 4 : 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Error: {ex.Message}");
+                LogToFile($"RepairWrappers error: {ex}");
+                return 99;
+            }
+        }
+
+        /// <summary>
+        /// Unified global maintenance command: repairs wrapper archives/state
+        /// and then removes orphans using the freshly repaired records/state.
+        /// <c>--dry-run</c> only prints what would be fixed/removed.
+        /// </summary>
+        static int FixInstallations(string pluginDir, bool dryRun)
+        {
+            try
+            {
+                Console.WriteLine("=== RomM Fix Installation ===");
+                LogToFile($"FixInstallations started: pluginDir={pluginDir}, dryRun={dryRun}");
+
+                if (!Directory.Exists(pluginDir))
+                {
+                    Console.Error.WriteLine($"Plugin directory not found: {pluginDir}");
+                    return 1;
+                }
+
+                var settingsPath = Path.Combine(pluginDir, "settings.json");
+                if (!File.Exists(settingsPath))
+                {
+                    Console.Error.WriteLine($"settings.json not found: {settingsPath}");
+                    return 2;
+                }
+
+                var settings = JsonConvert.DeserializeObject<RommPluginSettings>(File.ReadAllText(settingsPath));
+                var romsPath = settings?.RomsPath;
+                if (string.IsNullOrWhiteSpace(romsPath))
+                {
+                    Console.Error.WriteLine("RomsPath is not configured in settings.json");
+                    return 3;
+                }
+
+                var statePath = Path.Combine(pluginDir, RommConstants.DownloadStateFile);
+                DownloadState initialState = null;
+                if (File.Exists(statePath))
+                {
+                    var initialRead = DownloadStateIO.Read(statePath);
+                    if (!initialRead.Success)
+                    {
+                        Console.Error.WriteLine($"Could not read {RommConstants.DownloadStateFile}: {initialRead.Error}");
+                        return 5;
+                    }
+                    initialState = initialRead.Missing ? null : initialRead.State;
+                }
+
+                var installedPath = Path.Combine(pluginDir, RommConstants.InstalledGamesFile);
+                var file = File.Exists(installedPath)
+                    ? JsonConvert.DeserializeObject<InstalledGamesFile>(File.ReadAllText(installedPath)) ?? new InstalledGamesFile()
+                    : new InstalledGamesFile();
+
+                Console.WriteLine(dryRun
+                    ? "Scanning installations (dry-run, nothing will be changed)..."
+                    : "Repairing installations...");
+                var repair = LegacyWrapperRepairRunner.RepairAll(file, dryRun, message =>
+                {
+                    Console.WriteLine("  " + message);
+                    LogToFile("FixInstallations repair: " + message);
+                }, pluginDir);
+
+                // Fresh records/state after the repair so cleanup protects every
+                // path that was just fixed and sees any newly re-queued item.
+                var freshRecords = file.Games ?? new List<InstalledGameRecord>();
+                var freshState = initialState;
+                if (!dryRun)
+                {
+                    if (File.Exists(installedPath))
+                    {
+                        var refreshed = JsonConvert.DeserializeObject<InstalledGamesFile>(File.ReadAllText(installedPath));
+                        if (refreshed?.Games != null)
+                            freshRecords = refreshed.Games;
+                    }
+                    freshState = null;
+                    if (File.Exists(statePath))
+                    {
+                        var freshRead = DownloadStateIO.Read(statePath);
+                        if (!freshRead.Success)
+                        {
+                            Console.Error.WriteLine($"Warning: could not read {RommConstants.DownloadStateFile} after repair; orphan cleanup skipped.");
+                            LogToFile("FixInstallations: state unreadable after repair; cleanup skipped");
+                        }
+                        else
+                        {
+                            freshState = freshRead.Missing ? null : freshRead.State;
+                        }
+                    }
+                }
+
+                var items = freshState?.Items ?? new List<DownloadItem>();
+                var plan = RommOrphanCleanupPlanner.Build(new OrphanCleanupOptions
+                {
+                    RomsRoot = romsPath,
+                    PluginFolder = pluginDir,
+                    QueueItems = items,
+                    InstalledRecords = freshRecords,
+                });
+
+                var cleanup = RommOrphanCleanupPlanner.Execute(plan, romsPath, pluginDir, dryRun);
+
+                if (dryRun)
+                {
+                    Console.WriteLine($"[dry-run] Repair: {repair.WrappersFound} installation(s) would be repaired, {repair.Failed} would fail.");
+                    Console.WriteLine($"[dry-run] Cleanup: {plan.TotalEntries} orphan path(s) would be removed ({FormatBytes(plan.TotalBytes)}). Nothing was changed.");
+                }
+                else
+                {
+                    Console.WriteLine($"Installations repaired: {repair.Repaired}, failed: {repair.Failed}.");
+                    Console.WriteLine($"Orphans removed: {cleanup.TotalRemoved} path(s) ({FormatBytes(cleanup.BytesFreed)} freed).");
+                }
+
+                LogToFile(
+                    $"FixInstallations completed: dryRun={dryRun}, wrappers={repair.WrappersFound}, " +
+                    $"repaired={repair.Repaired}, failed={repair.Failed}, orphans={plan.TotalEntries}, " +
+                    $"removed={cleanup.TotalRemoved}, bytes={cleanup.BytesFreed}");
+                return repair.Failed > 0 ? 4 : 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Error: {ex.Message}");
+                LogToFile($"FixInstallations error: {ex}");
+                return 99;
+            }
+        }
+
+        /// <summary>
         /// Explicit orphan cleanup. Removes staging dirs, stale .part files and
         /// files left by Failed/Cancelled queue rows that no active install
         /// record owns. <c>--dry-run</c> only prints the plan.
@@ -1065,15 +1287,14 @@ namespace RommPlugin.CLI
                 var statePath = Path.Combine(pluginDir, RommConstants.DownloadStateFile);
                 if (File.Exists(statePath))
                 {
-                    try
+                    var stateRead = DownloadStateIO.Read(statePath);
+                    if (stateRead.Success)
                     {
-                        var state = JsonConvert.DeserializeObject<DownloadState>(File.ReadAllText(statePath));
-                        if (state?.Items != null)
-                            items.AddRange(state.Items);
+                        items.AddRange(stateRead.Items);
                     }
-                    catch (Exception ex)
+                    else
                     {
-                        Console.WriteLine($"Warning: could not read {RommConstants.DownloadStateFile}: {ex.Message}");
+                        Console.WriteLine($"Warning: could not read {RommConstants.DownloadStateFile}: {stateRead.Error}");
                     }
                 }
 

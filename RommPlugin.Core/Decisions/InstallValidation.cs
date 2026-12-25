@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using Newtonsoft.Json;
+using RommPlugin.Core.Helpers;
+using RommPlugin.Core.Models;
 
 namespace RommPlugin.Core.Decisions
 {
@@ -28,8 +31,9 @@ namespace RommPlugin.Core.Decisions
         }
 
         /// <summary>
-        /// Whether a file game install is usable: the file exists and is not
-        /// empty (a zero-byte leftover must never count as installed).
+        /// Whether a file game install is usable: the file exists, is not
+        /// empty (a zero-byte leftover must never count as installed) and is
+        /// not still a legacy single-entry wrapper archive.
         /// </summary>
         public static bool IsFileInstallValid(string installedPath)
         {
@@ -37,7 +41,28 @@ namespace RommPlugin.Core.Decisions
             try
             {
                 var info = new FileInfo(installedPath);
-                return info.Exists && info.Length > 0;
+                if (!info.Exists || info.Length <= 0) return false;
+                if (IsLegacyWrapperArchive(installedPath)) return false;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// True when the path is a zip that is still a single-entry
+        /// <c>roms/&lt;platform&gt;/&lt;file&gt;</c> legacy wrapper archive.
+        /// </summary>
+        public static bool IsLegacyWrapperArchive(string installedPath)
+        {
+            if (string.IsNullOrWhiteSpace(installedPath)) return false;
+            if (!installedPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return false;
+            try
+            {
+                if (!File.Exists(installedPath)) return false;
+                return WrapperArchiveRepair.Inspect(installedPath).IsWrapper;
             }
             catch
             {
@@ -97,7 +122,24 @@ namespace RommPlugin.Core.Decisions
             }
 
             if (File.Exists(localFile))
+            {
+                // A legacy wrapper whose inner file was already published
+                // (e.g. game.chd.zip + game.chd) points at the real file.
+                if (IsLegacyWrapperArchive(localFile))
+                {
+                    var info = WrapperArchiveRepair.Inspect(localFile);
+                    if (!string.IsNullOrWhiteSpace(info.InnerFileName))
+                    {
+                        var innerPath = Path.Combine(
+                            Path.GetDirectoryName(localFile) ?? "",
+                            info.InnerFileName);
+                        if (File.Exists(innerPath))
+                            return innerPath;
+                    }
+                }
+
                 return localFile;
+            }
             if (File.Exists(localFile + ".zip"))
                 return localFile + ".zip";
             return localFile;
@@ -128,6 +170,35 @@ namespace RommPlugin.Core.Decisions
         {
             return string.Equals(layout, GameLayout.RomFile.ToString(), StringComparison.OrdinalIgnoreCase)
                 || string.Equals(layout, GameLayout.RomArchive.ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Resolves the LaunchBox <c>ApplicationPath</c> for a folder install from
+        /// its <c>_launchbox.json</c>: the configured <c>DefaultFileName</c> when
+        /// present, otherwise the folder itself. Never throws.
+        /// </summary>
+        public static string ResolveFolderApplicationPath(string folder)
+        {
+            if (string.IsNullOrWhiteSpace(folder))
+                return folder;
+
+            try
+            {
+                var normalized = folder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var configPath = Path.Combine(normalized, Constants.RommConstants.LaunchboxConfigFile);
+                if (File.Exists(configPath))
+                {
+                    var config = JsonConvert.DeserializeObject<LaunchBoxFolderGameConfig>(File.ReadAllText(configPath));
+                    if (!string.IsNullOrWhiteSpace(config?.DefaultFileName))
+                        return Path.GetFullPath(Path.Combine(normalized, config.DefaultFileName));
+                }
+            }
+            catch
+            {
+                // Unreadable config: fall back to the folder below.
+            }
+
+            return Path.GetFullPath(folder);
         }
 
         /// <summary>

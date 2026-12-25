@@ -5,8 +5,11 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using Newtonsoft.Json;
 using RommPlugin.Core.Constants;
+using RommPlugin.Core.Decisions;
 using RommPlugin.Core.Logging;
+using RommPlugin.Core.Models;
 
 namespace RommPlugin.Core.Helpers
 {
@@ -29,6 +32,10 @@ namespace RommPlugin.Core.Helpers
 
         /// <summary>True when the listing was produced by 7-Zip (tolerant to Zip64/streaming).</summary>
         public bool ListedBySevenZip { get; set; }
+
+        /// <summary>Entry paths listed by the archive tool (normalized with '/').</summary>
+        public System.Collections.Generic.List<string> EntryNames { get; set; } =
+            new System.Collections.Generic.List<string>();
 
         /// <summary>Failure detail when <see cref="IsArchive"/> is false.</summary>
         public string Error { get; set; }
@@ -144,6 +151,235 @@ namespace RommPlugin.Core.Helpers
         }
 
         /// <summary>
+        /// Normalizes a downloaded file that is still a legacy RomM bulk-download
+        /// wrapper archive (<c>roms/&lt;platform&gt;/&lt;file&gt;</c>). Delegates
+        /// to <see cref="WrapperArchiveRepair.Unwrap"/>; non-zip paths are
+        /// returned untouched.
+        /// </summary>
+        public static WrapperRepairResult NormalizeLegacyWrapper(
+            string path,
+            string expectedInnerFileName = null,
+            TimeSpan? timeout = null)
+        {
+            if (string.IsNullOrWhiteSpace(path)
+                || !path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                return new WrapperRepairResult { OriginalPath = path };
+            }
+
+            return WrapperArchiveRepair.Unwrap(path, expectedInnerFileName, timeout);
+        }
+
+        /// <summary>
+        /// Validates the archived <c>_launchbox.json</c> without extracting the
+        /// game: reads the config straight from the archive, parses
+        /// <see cref="LaunchBoxFolderGameConfig.DefaultFileName"/> and checks
+        /// that the configured executable is actually present in the entry
+        /// list. Throws <see cref="ArchiveIncompleteException"/> naming the
+        /// missing executable so a server-side incomplete archive fails fast
+        /// instead of extracting gigabytes only to fail at launch.
+        /// </summary>
+        public static void ValidateLaunchboxConfig(string archivePath, ArchiveProbe probe)
+        {
+            if (probe == null || !probe.IsArchive || !probe.HasLaunchboxConfig)
+                return;
+
+            var configEntry = SelectConfigEntry(probe.EntryNames);
+            if (string.IsNullOrWhiteSpace(configEntry))
+                configEntry = ConfigFileName;
+
+            if (!TryReadArchiveEntryText(archivePath, configEntry, out var json, out var readError))
+            {
+                throw new ArchiveIncompleteException(
+                    $"{ConfigFileName} could not be read from the archive: {readError}");
+            }
+
+            if (string.IsNullOrWhiteSpace(json) || !LooksLikeValidConfigText(json))
+                throw new ArchiveIncompleteException($"{ConfigFileName} is empty or unreadable (incomplete archive?)");
+
+            LaunchBoxFolderGameConfig config;
+            try
+            {
+                config = JsonConvert.DeserializeObject<LaunchBoxFolderGameConfig>(json);
+            }
+            catch (Exception ex)
+            {
+                throw new ArchiveIncompleteException($"{ConfigFileName} is invalid: {ex.Message}");
+            }
+
+            if (config == null)
+                throw new ArchiveIncompleteException($"{ConfigFileName} is invalid (empty configuration)");
+
+            if (string.IsNullOrWhiteSpace(config.DefaultFileName))
+                return;
+
+            var expected = NormalizeEntryName(config.DefaultFileName).TrimStart('/');
+            while (expected.StartsWith("./", StringComparison.Ordinal))
+                expected = expected.Substring(2);
+
+            if (expected.Length == 0)
+                return;
+
+            var configDir = GetDirectoryPart(NormalizeEntryName(configEntry));
+            var candidate = configDir.Length > 0 ? configDir + "/" + expected : expected;
+
+            var found = probe.EntryNames != null && probe.EntryNames.Any(name =>
+            {
+                var normalized = NormalizeEntryName(name).Trim('/');
+                return string.Equals(normalized, candidate, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(normalized, expected, StringComparison.OrdinalIgnoreCase)
+                    || normalized.EndsWith("/" + candidate, StringComparison.OrdinalIgnoreCase)
+                    || normalized.EndsWith("/" + expected, StringComparison.OrdinalIgnoreCase);
+            });
+
+            if (!found)
+            {
+                throw new ArchiveIncompleteException(
+                    $"archive is incomplete: {ConfigFileName} points to missing executable '{config.DefaultFileName}'",
+                    config.DefaultFileName);
+            }
+        }
+
+        /// <summary>
+        /// Reads a text entry from an archive without extracting game data.
+        /// Uses <see cref="ZipFile"/> first and falls back to 7-Zip for Zip64
+        /// streaming archives. Never throws.
+        /// </summary>
+        public static bool TryReadArchiveEntryText(
+            string archivePath,
+            string entryPath,
+            out string text,
+            out string error)
+        {
+            text = null;
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+            {
+                error = "archive not found";
+                return false;
+            }
+
+            var normalizedEntry = NormalizeEntryName(entryPath);
+
+            try
+            {
+                using (var archive = ZipFile.OpenRead(archivePath))
+                {
+                    var entry = archive.Entries.FirstOrDefault(
+                        e => string.Equals(NormalizeEntryName(e.FullName), normalizedEntry, StringComparison.OrdinalIgnoreCase));
+
+                    if (entry != null)
+                    {
+                        if (entry.Length > 16 * 1024 * 1024)
+                        {
+                            error = "entry too large";
+                            return false;
+                        }
+
+                        using (var stream = entry.Open())
+                        using (var reader = new StreamReader(stream, Encoding.UTF8, true))
+                        {
+                            text = reader.ReadToEnd();
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+
+            var sevenZip = FindSevenZip();
+            if (string.IsNullOrWhiteSpace(sevenZip))
+                return false;
+
+            var tempDir = Path.Combine(Path.GetTempPath(), "romm_archive_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(tempDir);
+                var args = $"e -y -bd -o\"{tempDir}\" \"{archivePath}\" \"{normalizedEntry}\"";
+                var result = RunProcess(sevenZip, args, TimeSpan.FromMinutes(2));
+                if (result.TimedOut)
+                {
+                    error = "timed out reading archive entry";
+                    return false;
+                }
+
+                var extracted = Directory.EnumerateFiles(tempDir, "*", SearchOption.AllDirectories)
+                    .FirstOrDefault(p => string.Equals(Path.GetFileName(p), Path.GetFileName(normalizedEntry), StringComparison.OrdinalIgnoreCase));
+
+                if (extracted == null)
+                {
+                    if (string.IsNullOrWhiteSpace(error))
+                        error = FirstNonEmpty(result.StdErr, result.StdOut) ?? "entry not found";
+                    return false;
+                }
+
+                text = File.ReadAllText(extracted);
+                error = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (string.IsNullOrWhiteSpace(error))
+                    error = ex.Message;
+                return false;
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        private static bool LooksLikeValidConfigText(string json)
+        {
+            return !string.IsNullOrWhiteSpace(json) && json.Length < 16 * 1024 * 1024;
+        }
+
+        private static string SelectConfigEntry(IEnumerable<string> entryNames)
+        {
+            if (entryNames == null)
+                return null;
+
+            return entryNames
+                .Where(EndsWithConfig)
+                .OrderBy(n => CountSegments(n))
+                .ThenBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+        }
+
+        private static string NormalizeEntryName(string entry)
+        {
+            return (entry ?? "").Replace('\\', '/');
+        }
+
+        private static string GetDirectoryPart(string normalizedPath)
+        {
+            if (string.IsNullOrEmpty(normalizedPath))
+                return "";
+            var index = normalizedPath.LastIndexOf('/');
+            return index > 0 ? normalizedPath.Substring(0, index) : "";
+        }
+
+        private static bool IsSameArchivePath(string entry, string path)
+        {
+            try
+            {
+                var a = entry.Replace('\\', '/');
+                var b = Path.GetFullPath(path).Replace('\\', '/');
+                if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                return string.Equals(Path.GetFileName(a), Path.GetFileName(b), StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Extracts <paramref name="archivePath"/> and publishes the folder that
         /// contains <c>_launchbox.json</c> as <paramref name="extractDir"/>.
         /// Returns false (with <paramref name="error"/>) on any failure.
@@ -256,15 +492,37 @@ namespace RommPlugin.Core.Helpers
 
                 var entryCount = 0;
                 var hasConfig = false;
+                var entryNames = new List<string>();
 
-                foreach (var raw in result.StdOut.Split('\n'))
+                var lines = result.StdOut.Split('\n');
+                var start = 0;
+                for (var i = 0; i < lines.Length; i++)
                 {
-                    var line = raw.TrimEnd('\r');
+                    var candidate = lines[i].TrimEnd('\r').Trim();
+                    if (candidate.Length >= 3 && candidate.All(c => c == '-'))
+                    {
+                        start = i + 1;
+                        break;
+                    }
+                }
+
+                for (var i = start; i < lines.Length; i++)
+                {
+                    var line = lines[i].TrimEnd('\r');
                     if (!line.StartsWith("Path = ", StringComparison.Ordinal))
                         continue;
 
-                    entryCount++;
                     var entry = line.Substring("Path = ".Length).Trim();
+                    if (string.IsNullOrEmpty(entry))
+                        continue;
+
+                    // Without a separator some 7-Zip builds print the archive's own
+                    // metadata block first; never count it as an entry.
+                    if (start == 0 && entryCount == 0 && IsSameArchivePath(entry, path))
+                        continue;
+
+                    entryNames.Add(NormalizeEntryName(entry));
+                    entryCount++;
                     if (EndsWithConfig(entry))
                         hasConfig = true;
                 }
@@ -275,6 +533,7 @@ namespace RommPlugin.Core.Helpers
                 probe.IsArchive = true;
                 probe.EntryCount = entryCount;
                 probe.HasLaunchboxConfig = hasConfig;
+                probe.EntryNames = entryNames;
                 probe.ListedBySevenZip = true;
                 probe.Error = null;
                 return true;
@@ -294,9 +553,11 @@ namespace RommPlugin.Core.Helpers
                 {
                     var count = 0;
                     var hasConfig = false;
+                    var entryNames = new List<string>();
                     foreach (var entry in archive.Entries)
                     {
                         count++;
+                        entryNames.Add(NormalizeEntryName(entry.FullName));
                         if (EndsWithConfig(entry.FullName))
                             hasConfig = true;
                     }
@@ -310,6 +571,8 @@ namespace RommPlugin.Core.Helpers
                     probe.IsArchive = true;
                     probe.EntryCount = count;
                     probe.HasLaunchboxConfig = hasConfig;
+                    probe.EntryNames = entryNames;
+                    probe.ListedBySevenZip = false;
                 }
             }
             catch (InvalidDataException ex)
@@ -328,6 +591,44 @@ namespace RommPlugin.Core.Helpers
             {
                 probe.Error = ex.Message;
             }
+        }
+
+        /// <summary>
+        /// Extracts an archive into an existing or new directory, preferring
+        /// 7-Zip with a <see cref="ZipFile"/> fallback. Caller owns cleanup of
+        /// <paramref name="destination"/>. Used by legacy wrapper-archive repair.
+        /// </summary>
+        public static bool TryExtractArchive(
+            string archivePath,
+            string destination,
+            out string error,
+            TimeSpan? timeout = null)
+        {
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+            {
+                error = "archive not found";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(destination))
+            {
+                error = "destination not specified";
+                return false;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(destination);
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+
+            return TryExtract(archivePath, destination, timeout ?? DefaultExtractTimeout, out error);
         }
 
         private static bool TryExtract(string archivePath, string destination, TimeSpan timeout, out string error)

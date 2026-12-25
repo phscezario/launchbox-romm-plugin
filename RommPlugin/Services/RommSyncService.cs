@@ -6,12 +6,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using RommPlugin.ApiClient;
+using RommPlugin.Core;
 using RommPlugin.Core.Constants;
 using RommPlugin.Core.Decisions;
 using RommPlugin.Core.Helpers;
 using RommPlugin.Core.Logging;
 using RommPlugin.Core.Locale;
 using RommPlugin.Core.Models;
+using RommPlugin.Core.Services;
 using RommPlugin.Core.Storage;
 using RommPlugin.Helpers;
 using RommPlugin.UI.Forms;
@@ -648,6 +650,32 @@ namespace RommPlugin.Services
             finally
             {
                 Interlocked.Exchange(ref _isRunning, 0);
+                RunAfterSyncCleanup();
+            }
+        }
+
+        /// <summary>
+        /// Runs the conservative cleanup after a sync when enabled. Failures
+        /// here must never surface as sync failures.
+        /// </summary>
+        private static void RunAfterSyncCleanup()
+        {
+            try
+            {
+                var settings = RommPluginStorage.Load();
+                if (settings == null || !settings.CleanupAfterSync)
+                    return;
+
+                var queue = ServiceLocator.GetService<IDownloadQueueService>();
+                _ = Task.Run(() => RommCleanupCoordinator.RunAutomatic(
+                    settings,
+                    queue,
+                    RommPaths.PluginFolder,
+                    RommCleanupTrigger.AfterSync));
+            }
+            catch (Exception ex)
+            {
+                RommLogger.LogError($"[Cleanup] trigger=AfterSync: {ex.Message}");
             }
         }
 

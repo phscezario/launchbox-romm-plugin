@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using RommPlugin.Core.Models;
 
@@ -39,7 +40,8 @@ namespace RommPlugin.Core.Decisions
             InstalledGameRecord record,
             string currentAppPath,
             bool? currentInstalled,
-            GameLayout? layout = null)
+            GameLayout? layout = null,
+            string expectedApplicationPath = null)
         {
             var decision = new InstallFlagRepairDecision();
 
@@ -57,13 +59,16 @@ namespace RommPlugin.Core.Decisions
             }
 
             var installedFlag = currentInstalled == true;
-            var appPathOk = !string.IsNullOrWhiteSpace(currentAppPath)
-                && (File.Exists(currentAppPath) || Directory.Exists(currentAppPath));
+            var appPathPresent = !string.IsNullOrWhiteSpace(currentAppPath);
+            var expectedKnown = !string.IsNullOrWhiteSpace(expectedApplicationPath);
+            var appPathMatches = expectedKnown
+                ? appPathPresent && PathsEqual(currentAppPath, expectedApplicationPath)
+                : appPathPresent && (File.Exists(currentAppPath) || Directory.Exists(currentAppPath));
 
-            if (!installedFlag || !appPathOk)
+            if (!installedFlag || !appPathMatches)
             {
                 decision.RepairFields = true;
-                decision.UpdateApplicationPath = !appPathOk;
+                decision.UpdateApplicationPath = !appPathMatches;
             }
 
             return decision;
@@ -77,7 +82,28 @@ namespace RommPlugin.Core.Decisions
             if (layout.HasValue)
                 return InstallValidation.IsInstalledPathValid(installedPath, layout.Value);
 
-            return File.Exists(installedPath) || Directory.Exists(installedPath);
+            if (Directory.Exists(installedPath))
+                return InstallValidation.IsFolderInstallValid(installedPath);
+
+            return InstallValidation.IsFileInstallValid(installedPath);
+        }
+
+        private static bool PathsEqual(string left, string right)
+        {
+            if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
+                return false;
+
+            try
+            {
+                return string.Equals(
+                    Path.GetFullPath(left).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    Path.GetFullPath(right).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+            }
         }
     }
 }

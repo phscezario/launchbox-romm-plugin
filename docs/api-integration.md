@@ -49,7 +49,7 @@ Example: `http://192.168.1.100:9000/api/platforms`
 | GET | `/api/roms?id={id}` | Get single game details |
 | PUT | `/api/roms/{id}` | Update game metadata |
 | DELETE | `/api/roms/{id}` | Delete game |
-| GET | `/api/roms/download/{id}` | Download game file |
+| GET | `/api/roms/{id}/content/{file_name}` | Download game file (raw file for single-file ROMs; zip for multi-file/folder games) |
 
 ### Screenshots
 
@@ -129,9 +129,9 @@ The RomM API returns metadata from multiple sources with configurable priority:
 ### Install Flow
 
 ```
-1. GET /api/roms/download/{id} → Download game file
-2. Extract ZIP if compressed
-3. Fix nested folder structure
+1. GET /api/roms/{id}/content/{file_name} → Download game file (single-file ROMs arrive raw; folder games arrive zipped)
+2. Extract ZIP only for folder games (or other multi-file archives)
+3. Keep single-file ROMs/archives exactly as served
 4. Configure executable paths
 5. Mark as installed
 ```
@@ -168,7 +168,7 @@ The `RommConnectionTester` (`RommPlugin.Core/Services/RommConnectionTester.cs`) 
 Downloads support HTTP Range headers for resumption:
 
 ```
-GET /api/roms/download/{id}
+GET /api/roms/{id}/content/{file_name}
 Range: bytes={offset}-
 ```
 

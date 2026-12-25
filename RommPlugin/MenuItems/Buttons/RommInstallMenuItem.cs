@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows.Forms;
 using Newtonsoft.Json;
 using RommPlugin.Core;
+using RommPlugin.Core.Helpers;
 using RommPlugin.Core.Locale;
 using RommPlugin.Core.Constants;
 using RommPlugin.Core.Logging;
@@ -102,26 +103,25 @@ namespace RommPlugin.MenuItems.Buttons
             var stateFilePath = Path.Combine(pluginDir, RommConstants.DownloadStateFile);
             if (File.Exists(stateFilePath))
             {
-                try
+                var stateRead = DownloadStateIO.Read(stateFilePath);
+                if (!stateRead.Success)
                 {
-                    var state = JsonConvert.DeserializeObject<DownloadState>(File.ReadAllText(stateFilePath));
-                    if (state?.Items != null)
-                    {
-                        var activeItem = state.Items.FirstOrDefault(i =>
-                            i.GameId == rommId &&
-                            (i.Status == DownloadStatus.Downloading ||
-                             i.Status == DownloadStatus.Pending ||
-                             i.Status == DownloadStatus.WaitingInstall));
-                        if (activeItem != null)
-                        {
-                            using (var form = new ConfirmForm(LocaleManager.Get("install.already_queued")))
-                                form.ShowDialog();
-                            return;
-                        }
-                    }
+                    RommLogger.LogError($"[Install] Could not read {RommConstants.DownloadStateFile}: {stateRead.Error}");
                 }
-                catch
+                else if (!stateRead.Missing)
                 {
+                    var activeItem = stateRead.Items.FirstOrDefault(i =>
+                        i != null &&
+                        i.GameId == rommId &&
+                        (i.Status == DownloadStatus.Downloading ||
+                         i.Status == DownloadStatus.Pending ||
+                         i.Status == DownloadStatus.WaitingInstall));
+                    if (activeItem != null)
+                    {
+                        using (var form = new ConfirmForm(LocaleManager.Get("install.already_queued")))
+                            form.ShowDialog();
+                        return;
+                    }
                 }
             }
 

@@ -96,7 +96,23 @@ namespace RommPlugin.Services
                 {
                     var stateFilePath = RommPaths.DownloadStateFile;
 
-                    if (!File.Exists(stateFilePath))
+                    var stateRead = DownloadStateIO.Read(stateFilePath);
+                    if (!stateRead.Success)
+                    {
+                        // A transient lock/partial read must not be shown as
+                        // "no pending installs": that hides pending work.
+                        RommLogger.LogError($"[RommPlugin] Failed to read download-state.json: {stateRead.Error}");
+                        if (showEmptyMessage)
+                        {
+                            using (var form = new ConfirmForm(LocaleManager.Get("progress.state_unreadable")))
+                            {
+                                form.ShowDialog();
+                            }
+                        }
+                        return;
+                    }
+
+                    if (stateRead.Missing)
                     {
                         if (showEmptyMessage)
                         {
@@ -108,16 +124,7 @@ namespace RommPlugin.Services
                         return;
                     }
 
-                    DownloadState state;
-                    try
-                    {
-                        state = JsonConvert.DeserializeObject<DownloadState>(File.ReadAllText(stateFilePath));
-                    }
-                    catch (Exception ex)
-                    {
-                        RommLogger.LogError($"[RommPlugin] Failed to read download-state.json: {ex.Message}");
-                        return;
-                    }
+                    var state = stateRead.State;
 
                     var waitingItems = state?.Items?
                         .Where(i => i != null && i.Status == DownloadStatus.WaitingInstall)
@@ -219,7 +226,7 @@ namespace RommPlugin.Services
 
                             // The download may have been moved to <name>.zip (server
                             // streamed a zip) or kept as the original file.
-                            var downloadPath = ResolveDownloadedFile(localFile);
+                            var downloadPath = ResolveDownloadedFile(localFile, item.FilePath);
 
                             // Canonical extraction folder (independent of the .zip
                             // suffix), also used to detect an already-consumed archive.
@@ -252,6 +259,7 @@ namespace RommPlugin.Services
                                     item.NextRetryAt = null;
                                     SetStatus(item, DownloadStatus.Installed);
                                     item.CompletedAt = DateTime.UtcNow;
+                                    CleanupAfterSuccessfulInstall(settings, item, extractDir);
                                     completedItems++;
                                     continue;
                                 }
@@ -264,6 +272,36 @@ namespace RommPlugin.Services
                                 continue;
                             }
 
+                            // Legacy bulk downloads wrapped every game in a
+                            // single-entry zip (<c>roms/&lt;platform&gt;/&lt;file&gt;</c>).
+                            // Normalize such leftovers through the central helper
+                            // before probing/layout so the game points at the real
+                            // ROM/archive instead of the wrapper.
+                            if (downloadPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var wrapperRepair = ArchiveTool.NormalizeLegacyWrapper(downloadPath, fileName);
+                                if (wrapperRepair.IsWrapper)
+                                {
+                                    if (!wrapperRepair.Success)
+                                    {
+                                        RommLogger.LogError($"[Install] Game {item.GameId} '{item.GameName}': legacy wrapper archive '{downloadPath}' could not be unwrapped: {wrapperRepair.Error}");
+                                        SetStatus(item, DownloadStatus.Failed);
+                                        item.Error = "Wrapper archive could not be unwrapped";
+                                        item.ErrorCode = "WrapperUnwrapFailed";
+                                        item.InstalledPath = null;
+                                        item.NextRetryAt = null;
+                                        completedItems++;
+                                        continue;
+                                    }
+
+                                    RommLogger.Log($"[Install] Game {item.GameId} '{item.GameName}': unwrapped legacy wrapper archive '{downloadPath}' -> '{wrapperRepair.FinalPath}'");
+                                    downloadPath = wrapperRepair.FinalPath;
+                                    // Keep the persisted item aligned with the real
+                                    // file (e.g. game.chd.zip -> game.chd).
+                                    item.FilePath = downloadPath;
+                                }
+                            }
+
                             attemptZipPath = downloadPath;
                             attemptExtractDir = extractDir;
                             attemptExtractExisted = Directory.Exists(extractDir);
@@ -272,6 +310,12 @@ namespace RommPlugin.Services
                             // _launchbox.json are unpacked/configured; everything
                             // else is kept exactly as downloaded (never flattened).
                             var probe = ArchiveTool.Probe(downloadPath);
+
+                            // Fail fast on an incomplete server archive: validate
+                            // the archived config and its DefaultFileName against
+                            // the entry list without extracting gigabytes.
+                            ArchiveTool.ValidateLaunchboxConfig(downloadPath, probe);
+
                             var isZip = downloadPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || probe.IsArchive;
 
                             var layout = GameLayoutDecider.Decide(
@@ -350,11 +394,16 @@ namespace RommPlugin.Services
 
                             item.Layout = layout.ToString();
                             item.InstalledPath = installedPath;
+                            // The persisted queue row must point at the final
+                            // file/folder, not at a legacy wrapper or extracted
+                            // archive that no longer exists.
+                            item.FilePath = installedPath;
                             item.Error = null;
                             item.ErrorCode = null;
                             item.NextRetryAt = null;
                             SetStatus(item, DownloadStatus.Installed);
                             item.CompletedAt = DateTime.UtcNow;
+                            CleanupAfterSuccessfulInstall(settings, item, installedPath);
                             completedItems++;
                         }
                         catch (Exception ex)
@@ -381,7 +430,12 @@ namespace RommPlugin.Services
                                     attemptZipPath,
                                     true);
                                 SetStatus(item, DownloadStatus.Failed);
-                                item.Error = RommConstants.ArchiveIncompleteMarker;
+                                var incomplete = ex as ArchiveIncompleteException;
+                                item.Error = incomplete != null && !string.IsNullOrWhiteSpace(incomplete.MissingExecutable)
+                                    ? string.Format(LocaleManager.Get("install.missing_executable"), incomplete.MissingExecutable)
+                                    : (string.IsNullOrWhiteSpace(ex.Message)
+                                        ? RommConstants.ArchiveIncompleteMarker
+                                        : ex.Message);
                                 item.ErrorCode = RommConstants.ArchiveIncompleteMarker;
                                 item.NextRetryAt = null;
                                 item.InstalledPath = null;
@@ -506,6 +560,42 @@ namespace RommPlugin.Services
         /// the stamp lets the other process tell this verdict apart from an
         /// older one instead of reapplying a stale status.
         /// </summary>
+        /// <summary>
+        /// Removes leftovers scoped to a game that just installed successfully:
+        /// its .part file and stale staging dirs next to the installed path.
+        /// Never touches the installed file/folder itself.
+        /// </summary>
+        private static void CleanupAfterSuccessfulInstall(
+            RommPluginSettings settings,
+            DownloadItem item,
+            string installedPath)
+        {
+            if (settings == null || !settings.CleanupAfterInstall || item == null)
+                return;
+
+            try
+            {
+                var cleaned = RommOrphanCleanupService.CleanAfterInstall(
+                    settings.RomsPath,
+                    item.GameId,
+                    item.GameName,
+                    installedPath,
+                    item.PartFilePath);
+
+                if (cleaned.TotalRemoved > 0)
+                {
+                    RommLogger.Log(
+                        $"[Cleanup] trigger=AfterInstall Game {item.GameId} '{item.GameName}': " +
+                        $"removed {cleaned.TotalRemoved} leftover(s)");
+                }
+            }
+            catch (Exception ex)
+            {
+                RommLogger.LogError(
+                    $"[Cleanup] trigger=AfterInstall Game {item.GameId}: {ex.Message}");
+            }
+        }
+
         private static void SetStatus(DownloadItem item, DownloadStatus status)
         {
             item.Status = status;
@@ -520,20 +610,10 @@ namespace RommPlugin.Services
         /// </summary>
         private static List<DownloadItem> ReadStateItems(string stateFilePath)
         {
-            try
-            {
-                if (!File.Exists(stateFilePath)) return new List<DownloadItem>();
-
-                var json = File.ReadAllText(stateFilePath);
-                var state = JsonConvert.DeserializeObject<DownloadState>(json);
-                if (state == null || state.Items == null) return null;
-
-                return state.Items;
-            }
-            catch
-            {
-                return null;
-            }
+            var read = DownloadStateIO.Read(stateFilePath);
+            if (!read.Success) return null;
+            if (read.Missing) return new List<DownloadItem>();
+            return read.Items;
         }
 
         private void ConfigureLaunchBoxGame(IGame game, string baseFolder, string jsonPath)
@@ -697,8 +777,11 @@ namespace RommPlugin.Services
         /// zip even when the game name has no extension, so the downloader moves
         /// it to <c>&lt;name&gt;.zip</c>; the reverse is tolerated for older rows.
         /// </summary>
-        private static string ResolveDownloadedFile(string localFile)
+        private static string ResolveDownloadedFile(string localFile, string trackedFilePath = null)
         {
+            if (!string.IsNullOrWhiteSpace(trackedFilePath) && File.Exists(trackedFilePath))
+                return trackedFilePath;
+
             if (string.IsNullOrWhiteSpace(localFile))
                 return null;
 

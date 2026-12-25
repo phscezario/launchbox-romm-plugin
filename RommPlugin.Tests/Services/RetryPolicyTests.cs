@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using RommPlugin.Core.Constants;
 using RommPlugin.Core.Decisions;
+using RommPlugin.Core.Models;
 using Xunit;
 
 namespace RommPlugin.Tests.Services
@@ -60,6 +61,51 @@ namespace RommPlugin.Tests.Services
             Assert.Equal(
                 RetryDisposition.Transient,
                 RetryPolicy.ClassifyError("some random error"));
+        }
+
+        [Fact]
+        public void IsTerminalCode_MatchesPersistedServerVerdictsOnly()
+        {
+            Assert.True(RetryPolicy.IsTerminalCode(RommConstants.CorruptArchiveMarker));
+            Assert.True(RetryPolicy.IsTerminalCode(RommConstants.ArchiveIncompleteMarker));
+            Assert.True(RetryPolicy.IsTerminalCode(RommConstants.NeedsConfigMarker));
+
+            Assert.False(RetryPolicy.IsTerminalCode(null));
+            Assert.False(RetryPolicy.IsTerminalCode(""));
+            Assert.False(RetryPolicy.IsTerminalCode("InstallFailed"));
+            Assert.False(RetryPolicy.IsTerminalCode("WrapperUnwrapFailed"));
+            Assert.False(RetryPolicy.IsTerminalCode("Http502"));
+        }
+
+        [Fact]
+        public void IsTerminalBlocked_OnlyForTerminalFailedItems()
+        {
+            var failedArchive = new DownloadItem
+            {
+                Status = DownloadStatus.Failed,
+                ErrorCode = RommConstants.ArchiveIncompleteMarker
+            };
+            var failedLegacy = new DownloadItem
+            {
+                Status = DownloadStatus.Failed,
+                Error = RommConstants.NeedsConfigMarker
+            };
+            var failedGeneric = new DownloadItem
+            {
+                Status = DownloadStatus.Failed,
+                ErrorCode = "Http502"
+            };
+            var waiting = new DownloadItem
+            {
+                Status = DownloadStatus.WaitingInstall,
+                ErrorCode = RommConstants.ArchiveIncompleteMarker
+            };
+
+            Assert.True(RetryPolicy.IsTerminalBlocked(failedArchive));
+            Assert.True(RetryPolicy.IsTerminalBlocked(failedLegacy));
+            Assert.False(RetryPolicy.IsTerminalBlocked(failedGeneric));
+            Assert.False(RetryPolicy.IsTerminalBlocked(waiting));
+            Assert.False(RetryPolicy.IsTerminalBlocked(null));
         }
 
         [Fact]

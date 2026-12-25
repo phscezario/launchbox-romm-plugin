@@ -387,31 +387,17 @@ namespace RommPlugin.UI.Forms
 
                 foreach (var id in failedIds)
                 {
-                    if (stateAfter.TryGetValue(id, out var fileItem)
-                        && fileItem.Error == RommConstants.CorruptArchiveMarker)
-                    {
-                        var memoryItem = _queueService.Items.FirstOrDefault(i => i.GameId == id);
-                        var attempts = (memoryItem?.CorruptArchiveAttempts ?? 0) + 1;
-                        if (memoryItem != null && !string.IsNullOrEmpty(memoryItem.FilePath))
-                            RommArchiveHelper.DeleteFileWithRetry(memoryItem.FilePath);
+                    stateAfter.TryGetValue(id, out var fileItem);
+                    var error = fileItem?.Error;
+                    var code = fileItem?.ErrorCode;
 
-                        if (attempts <= RommConstants.MaxCorruptArchiveRedownloads)
-                        {
-                            RommLogger.Log($"[GameManager] Game {id}: corrupt archive removed, re-download {attempts}/{RommConstants.MaxCorruptArchiveRedownloads}");
-                            _queueService.Retry(id);
-                            var retried = _queueService.Items.FirstOrDefault(i => i.GameId == id);
-                            if (retried != null)
-                                retried.CorruptArchiveAttempts = attempts;
-                        }
-                        else
-                        {
-                            _queueService.MarkInstallFailed(id, $"Archive corrupt after {RommConstants.MaxCorruptArchiveRedownloads} downloads (check log)");
-                        }
-                    }
-                    else
-                    {
-                        _queueService.MarkInstallFailed(id, "Install failed (check log)");
-                    }
+                    // Terminal verdicts (ArchiveIncomplete / NeedsLaunchboxConfig
+                    // / CorruptArchive) are preserved verbatim and never retried
+                    // automatically; only an explicit force-retry clears them.
+                    _queueService.MarkInstallFailed(
+                        id,
+                        string.IsNullOrWhiteSpace(error) ? "Install failed (check log)" : error,
+                        string.IsNullOrWhiteSpace(code) ? "InstallFailed" : code);
                     changed = true;
                 }
 
@@ -530,33 +516,22 @@ namespace RommPlugin.UI.Forms
             var statePath = RommPaths.DownloadStateFile;
             var map = new Dictionary<int, DownloadItem>();
 
-            // A transient empty parse must be retried like a thrown read: the
-            // callers treat an empty map as "nothing pending", which is the
-            // dropped-trigger bug this whole path exists to avoid.
-            for (var attempt = 0; attempt < 3; attempt++)
+            var read = DownloadStateIO.Read(statePath);
+            if (!read.Success)
             {
-                try
-                {
-                    if (!File.Exists(statePath)) return map;
+                // A transient unreadable file must not look like an empty queue
+                // (that drops pending triggers). Callers see an empty map only on
+                // a genuinely missing/empty file.
+                RommLogger.LogError($"[GameManager] download-state.json unreadable: {read.Error}");
+                return map;
+            }
+            if (read.Missing)
+                return map;
 
-                    var json = File.ReadAllText(statePath);
-                    var state = JsonConvert.DeserializeObject<DownloadState>(json);
-                    if (state == null) throw new InvalidDataException("download-state.json parsed as null");
-
-                    foreach (var item in state.Items ?? new List<DownloadItem>())
-                    {
-                        if (item != null)
-                            map[item.GameId] = item;
-                    }
-
-                    return map;
-                }
-                catch
-                {
-                    map.Clear();
-                    if (attempt == 2) return map;
-                    Thread.Sleep(50);
-                }
+            foreach (var item in read.Items)
+            {
+                if (item != null)
+                    map[item.GameId] = item;
             }
 
             return map;
@@ -564,23 +539,19 @@ namespace RommPlugin.UI.Forms
 
         private HashSet<int> GetPendingUninstallIds()
         {
-            var statePath = RommPaths.DownloadStateFile;
-
-            if (!File.Exists(statePath)) return new HashSet<int>();
-
-            try
+            var read = DownloadStateIO.Read(RommPaths.DownloadStateFile);
+            if (!read.Success)
             {
-                var json = File.ReadAllText(statePath);
-                var state = JsonConvert.DeserializeObject<DownloadState>(json);
-                return new HashSet<int>(
-                    (state?.Items ?? new List<DownloadItem>())
-                    .Where(i => i != null && i.Status == DownloadStatus.WaitingUninstall)
-                    .Select(i => i.GameId));
-            }
-            catch
-            {
+                RommLogger.LogError($"[GameManager] download-state.json unreadable while checking pending uninstalls: {read.Error}");
                 return new HashSet<int>();
             }
+            if (read.Missing)
+                return new HashSet<int>();
+
+            return new HashSet<int>(
+                read.Items
+                    .Where(i => i != null && i.Status == DownloadStatus.WaitingUninstall)
+                    .Select(i => i.GameId));
         }
 
         private void OnProgressChanged(DownloadItem item)
@@ -727,7 +698,10 @@ namespace RommPlugin.UI.Forms
                         }
                         else
                         {
-                            _queueService.MarkInstallFailed(action.GameId, "Install completed but the LaunchBox record could not be created");
+                            _queueService.MarkInstallFailed(
+                                action.GameId,
+                                "Install completed but the LaunchBox record could not be created",
+                                "InstallFailed");
                             _reconcileWaits.Remove(action.GameId);
                             _reconcileDeferred.Remove(action.GameId);
                             changed = true;
@@ -736,7 +710,10 @@ namespace RommPlugin.UI.Forms
                     }
                     else
                     {
-                        _queueService.MarkInstallFailed(action.GameId, action.Error ?? "Install failed (check log)");
+                        _queueService.MarkInstallFailed(
+                            action.GameId,
+                            action.Error ?? "Install failed (check log)",
+                            string.IsNullOrWhiteSpace(action.ErrorCode) ? "InstallFailed" : action.ErrorCode);
                         changed = true;
                         RommLogger.Log($"[GameManager] Reconciled game {action.GameId} as Failed (settled by another LaunchBox instance)");
                     }
@@ -803,7 +780,7 @@ namespace RommPlugin.UI.Forms
                     var idx = dgvGames.Rows.Add(
                         item.GameName,
                         category,
-                        item.StatusText,
+                        FormatStatusText(item),
                         item.Percentage,
                         item.SpeedText,
                         item.TimeRemainingText,
@@ -811,7 +788,13 @@ namespace RommPlugin.UI.Forms
 
                     var row = dgvGames.Rows[idx];
                     row.Tag = entry;
-                    row.DefaultCellStyle.ForeColor = GetDownloadStatusColor(item.Status);
+                    row.DefaultCellStyle.ForeColor = RetryPolicy.IsTerminalBlocked(item)
+                        ? Color.Orange
+                        : GetDownloadStatusColor(item.Status);
+                    row.Cells[colStatus.Index].ToolTipText =
+                        RetryPolicy.IsTerminalBlocked(item)
+                            ? (item.Error ?? item.StatusText)
+                            : (item.Status == DownloadStatus.Failed ? (item.Error ?? "") : "");
 
                     if (selectedGameId.HasValue && entry.GameId == selectedGameId.Value)
                     {
@@ -849,8 +832,10 @@ namespace RommPlugin.UI.Forms
                     }
                     else if (entry.QueueItem != null)
                     {
-                        statusText = entry.QueueItem.StatusText;
-                        statusColor = GetDownloadStatusColor(entry.QueueItem.Status);
+                        statusText = FormatStatusText(entry.QueueItem);
+                        statusColor = RetryPolicy.IsTerminalBlocked(entry.QueueItem)
+                            ? Color.Orange
+                            : GetDownloadStatusColor(entry.QueueItem.Status);
                     }
                     else
                     {
@@ -870,6 +855,8 @@ namespace RommPlugin.UI.Forms
                     var row = dgvGames.Rows[idx];
                     row.Tag = entry;
                     row.DefaultCellStyle.ForeColor = statusColor;
+                    if (entry.QueueItem != null && RetryPolicy.IsTerminalBlocked(entry.QueueItem))
+                        row.Cells[colStatus.Index].ToolTipText = entry.QueueItem.Error ?? statusText;
 
                     if (selectedGameId.HasValue && entry.GameId == selectedGameId.Value)
                     {
@@ -936,6 +923,15 @@ namespace RommPlugin.UI.Forms
             return parts.Length > 0 ? parts[parts.Length - 1] : "";
         }
 
+        private static string FormatStatusText(DownloadItem item)
+        {
+            if (item == null) return "";
+            var text = item.StatusText;
+            if (RetryPolicy.IsTerminalBlocked(item) && !string.IsNullOrWhiteSpace(item.Error))
+                return $"{text}: {item.Error}";
+            return text;
+        }
+
         private Color GetDownloadStatusColor(DownloadStatus status)
         {
             switch (status)
@@ -978,12 +974,13 @@ namespace RommPlugin.UI.Forms
 
             btnRetry.Enabled = (selectedDownload != null && (selectedDownload.Status == DownloadStatus.Failed || selectedDownload.Status == DownloadStatus.Cancelled))
                 || (selectedInstalled != null && selectedInstalled.UninstalledAt.HasValue);
+            btnRetry.Text = LocaleManager.Get(
+                RetryPolicy.IsTerminalBlocked(selectedDownload) ? "dm.force_retry" : "dm.retry");
             btnCancel.Enabled = items.Any(i => i.Status == DownloadStatus.Downloading || i.Status == DownloadStatus.Pending);
             btnUninstall.Enabled = selectedInstalled != null && !selectedInstalled.UninstalledAt.HasValue;
-            // Always enabled: besides clearing the lists, Clear also sweeps orphan
-            // artifacts (stale staging dirs, ownerless .part files), which can exist
-            // even when there is nothing visible to clear. The sweep is idempotent.
+            // Always enabled: Clear drops completed/failed rows from the list.
             btnClear.Enabled = true;
+            btnVerifyInstallation.Enabled = dgvGames.SelectedRows.Count > 0;
         }
 
         private string FormatSize(long bytes)
@@ -1045,6 +1042,22 @@ namespace RommPlugin.UI.Forms
         private void RetrySmart(DownloadItem item)
         {
             if (item == null) return;
+
+            // A terminal server-side problem (incomplete archive, missing
+            // _launchbox.json) cannot be fixed by retrying the same bytes. Only
+            // an explicit user override, after fixing the server, clears it.
+            if (RetryPolicy.IsTerminalBlocked(item))
+            {
+                using (var form = new ConfirmForm(
+                    LocaleManager.Get("gm.confirm_force_retry")))
+                {
+                    if (form.ShowDialog() != DialogResult.OK) return;
+                }
+
+                _queueService.ForceRetry(item.GameId);
+                RefreshList();
+                return;
+            }
 
             if (!string.IsNullOrEmpty(item.FilePath) && File.Exists(item.FilePath))
             {
@@ -1271,108 +1284,43 @@ namespace RommPlugin.UI.Forms
 
         private void BtnClear_Click(object sender, EventArgs e)
         {
-            _queueService.ClearCompleted();
-            _installedService.RemoveUninstalled();
-
-            try
-            {
-                var settings = RommPluginStorage.Load();
-                var knownParts = new HashSet<string>(
-                    _queueService.Items
-                        .Select(i => i.PartFilePath)
-                        .Where(p => !string.IsNullOrEmpty(p)),
-                    StringComparer.OrdinalIgnoreCase);
-                var swept = RommOrphanCleanupService.CleanFull(
-                    settings.RomsPath,
-                    RommPaths.PluginFolder,
-                    knownParts);
-                if (swept.TotalRemoved > 0)
-                    RommLogger.Log($"[GameManager] Clear: removed {swept.TotalRemoved} orphan(s).");
-            }
-            catch
-            {
-            }
-
+            // Clear only drops completed/failed rows from the lists; orphan
+            // cleanup lives in Fix Installation / Verify Installation.
+            GameManagerListClearer.ClearCompletedAndUninstalled(_queueService, _installedService);
             RefreshList();
         }
 
-        private void BtnCleanOrphans_Click(object sender, EventArgs e)
+        private void BtnVerifyInstallation_Click(object sender, EventArgs e)
         {
             try
             {
-                var settings = RommPluginStorage.Load();
-                if (settings == null || string.IsNullOrWhiteSpace(settings.RomsPath))
+                var selected = GetSelectedRows();
+                if (selected.Count == 0)
                 {
-                    using (var form = new ConfirmForm(LocaleManager.Get("cleanup.no_roms_path")))
+                    using (var form = new ConfirmForm(LocaleManager.Get("verify.no_selection")))
                         form.ShowDialog();
                     return;
                 }
 
-                var pluginFolder = RommPaths.PluginFolder;
-                var plan = RommOrphanCleanupPlanner.Build(new OrphanCleanupOptions
-                {
-                    RomsRoot = settings.RomsPath,
-                    PluginFolder = pluginFolder,
-                    QueueItems = _queueService.Items,
-                    InstalledRecords = _installedService.GetAll(),
-                });
+                var targets = selected
+                    .Select(row => new VerifyInstallationTarget
+                    {
+                        GameId = row.GameId,
+                        Title = string.IsNullOrWhiteSpace(row.DisplayName)
+                            ? row.GameId.ToString()
+                            : row.DisplayName,
+                    })
+                    .ToList();
 
-                if (plan.TotalEntries == 0)
-                {
-                    using (var form = new ConfirmForm(LocaleManager.Get("cleanup.none")))
-                        form.ShowDialog();
-                    return;
-                }
-
-                var preview = new System.Text.StringBuilder();
-                preview.AppendLine(string.Format(
-                    LocaleManager.Get("cleanup.confirm"),
-                    plan.TotalEntries,
-                    FormatBytes(plan.TotalBytes)));
-                preview.AppendLine();
-
-                foreach (var entry in plan.Entries.OrderByDescending(x => x.Bytes).Take(15))
-                {
-                    preview.AppendLine($"[{entry.Reason}] {FormatBytes(entry.Bytes)}  {entry.Path}");
-                }
-
-                if (plan.TotalEntries > 15)
-                    preview.AppendLine($"... {plan.TotalEntries - 15} more");
-
-                using (var form = new ConfirmForm(preview.ToString()))
-                {
-                    if (form.ShowDialog() != DialogResult.OK)
-                        return;
-                }
-
-                var result = RommOrphanCleanupPlanner.Execute(
-                    plan, settings.RomsPath, pluginFolder, dryRun: false);
-
-                RommLogger.Log($"[GameManager] Orphan cleanup removed {result.TotalRemoved} path(s), {result.BytesFreed} byte(s)");
-
-                using (var form = new ConfirmForm(string.Format(
-                    LocaleManager.Get("cleanup.done"),
-                    result.TotalRemoved,
-                    FormatBytes(result.BytesFreed))))
-                    form.ShowDialog();
-
+                VerifyInstallationAction.RunInteractive(targets, this);
                 RefreshList();
             }
             catch (Exception ex)
             {
                 RommLogger.LogException(ex);
+                using (var form = new ConfirmForm(LocaleManager.Get("verify.generic_error")))
+                    form.ShowDialog();
             }
-        }
-
-        private static string FormatBytes(long bytes)
-        {
-            if (bytes >= 1024L * 1024 * 1024)
-                return $"{bytes / (1024.0 * 1024 * 1024):F2} GB";
-            if (bytes >= 1024L * 1024)
-                return $"{bytes / (1024.0 * 1024):F1} MB";
-            if (bytes >= 1024)
-                return $"{bytes / 1024.0:F1} KB";
-            return $"{bytes} B";
         }
 
         private void ProcessUninstallAction(QueueAction action)
@@ -1489,17 +1437,7 @@ namespace RommPlugin.UI.Forms
 
         private static DownloadState ReadDownloadStateFile(string statePath)
         {
-            try
-            {
-                if (!File.Exists(statePath)) return null;
-
-                var json = File.ReadAllText(statePath);
-                return JsonConvert.DeserializeObject<DownloadState>(json);
-            }
-            catch
-            {
-                return null;
-            }
+            return DownloadStateIO.ReadOrNull(statePath, nullWhenMissing: true);
         }
 
         private void RegisterInstalledGame(int gameId, RommPluginSettings settings)
@@ -1610,7 +1548,7 @@ namespace RommPlugin.UI.Forms
             btnUninstall.Text = LocaleManager.Get("gm.uninstall");
             btnUninstallAll.Text = LocaleManager.Get("gm.uninstall_all");
             btnClear.Text = LocaleManager.Get("dm.clear");
-            btnCleanOrphans.Text = LocaleManager.Get("gm.clean_orphans");
+            btnVerifyInstallation.Text = LocaleManager.GetOrDefault("gm.verify_installation", "Verify Installation");
             colName.HeaderText = LocaleManager.Get("dm.col_name");
             colCategory.HeaderText = LocaleManager.Get("dm.col_category");
             colStatus.HeaderText = LocaleManager.Get("dm.col_status");

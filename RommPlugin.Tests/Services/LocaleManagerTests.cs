@@ -58,6 +58,14 @@ namespace RommPlugin.Tests.Services
         }
 
         [Fact]
+        public void GetOrDefault_ReturnsFallback_WhenKeyIsMissing()
+        {
+            LocaleManager.Initialize(_tempDir, "en");
+            Assert.Equal("Fallback", LocaleManager.GetOrDefault("nonexistent.key", "Fallback"));
+            Assert.Equal("Hello World", LocaleManager.GetOrDefault("test.key", "Fallback"));
+        }
+
+        [Fact]
         public void Initialize_FallsBackToEnglish_WhenLanguageNotFound()
         {
             var ptJson = @"{

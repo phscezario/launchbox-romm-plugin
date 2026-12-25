@@ -108,6 +108,45 @@ namespace RommPlugin.Tests.Services
         }
 
         [Fact]
+        public void CleanAfterInstall_RemovesPartAndStaleStaging_ButKeepsInstalledContent()
+        {
+            var gameDir = Path.Combine(_root, "GBC");
+            Directory.CreateDirectory(gameDir);
+            var installed = Path.Combine(gameDir, "game.gbc");
+            File.WriteAllText(installed, "rom");
+            var part = Path.Combine(gameDir, "game.gbc.part");
+            File.WriteAllText(part, "partial");
+            var staleTemp = Path.Combine(gameDir, "_temp_" + new string('d', 32));
+            Directory.CreateDirectory(staleTemp);
+            TouchStale(staleTemp, TimeSpan.FromHours(1));
+
+            var result = RommOrphanCleanupService.CleanAfterInstall(
+                _root, 1, "Game", installed, part);
+
+            Assert.True(File.Exists(installed));
+            Assert.False(File.Exists(part));
+            Assert.False(Directory.Exists(staleTemp));
+            Assert.Equal(2, result.TotalRemoved);
+        }
+
+        [Fact]
+        public void CleanAfterInstall_KeepsFreshStaging()
+        {
+            var gameDir = Path.Combine(_root, "GBC");
+            Directory.CreateDirectory(gameDir);
+            var installed = Path.Combine(gameDir, "game.gbc");
+            File.WriteAllText(installed, "rom");
+            var freshTemp = Path.Combine(gameDir, "_temp_" + new string('e', 32));
+            Directory.CreateDirectory(freshTemp);
+
+            RommOrphanCleanupService.CleanAfterInstall(
+                _root, 1, "Game", installed, null);
+
+            Assert.True(File.Exists(installed));
+            Assert.True(Directory.Exists(freshTemp));
+        }
+
+        [Fact]
         public void CleanInstallAttempt_NeverEscapesRoot()
         {
             var outside = Path.Combine(Path.GetTempPath(), "orphan_outside_" + Guid.NewGuid().ToString("N") + ".txt");

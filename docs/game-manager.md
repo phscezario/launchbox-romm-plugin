@@ -9,8 +9,9 @@ The Game Manager (`RommPlugin.UI/Forms/GameManagerForm.cs`) is the dialog that t
 | `Retry` | Retries failed/cancelled downloads. If the local `.zip` exists but is unreadable, it is discarded and a full re-download starts instead of reprocessing corrupt bytes. Re-enqueues uninstalled games. |
 | `Cancel` / `Cancel All` | Cancels active or pending downloads. |
 | `Uninstall` / `Uninstall All` | Deletes the game files, clears LaunchBox metadata, and marks the record uninstalled. Leftover staging artifacts of that game are cleaned up automatically. |
-| `Clear` | **Always enabled.** Clears completed/failed/cancelled queue entries, purges uninstalled records, and runs the full orphan sweep (below). No confirmation dialog: it only removes plugin-owned leftovers, never user data. |
-| `Clean Orphans` | Explicit orphan cleanup with preview and confirmation. Besides the conservative patterns, it removes files left by `Failed`/`Cancelled` queue rows that no active install record owns (for example a 20+ GB archive from a failed install). Also available as the **RomM: Clean Orphans** menu item and `RommPlugin.CLI.exe --clean-orphans`. |
+| `Clear` | **Always enabled.** List-only: clears completed/failed/cancelled queue entries and purges uninstalled records. It never scans or deletes files on disk; orphan cleanup belongs to Fix Installation and Verify Installation. Terminal-blocked failures stay until Force Re-download. |
+| `Verify Installation` | Per-game check/repair for the selected row(s) only: aligns installed records/layout/queue paths and LaunchBox fields/XMLs, unwraps legacy wrappers, and removes leftover artifacts explicitly tied to that game's failed/cancelled queue rows (with preview/confirmation when there is anything to free). Blocks when a selected game is actively downloading/installing/uninstalling; multiple selections are processed individually with a combined summary. |
+| **Settings → Fix Installation** / **RomM: Fix Installation** | Global maintenance (single preview/confirmation): repairs wrappers, records, layout, XMLs/flags/queue paths, then removes orphan paths including failed download payloads. Single-flight and idempotent; blocked while any download/install/uninstall is active. Also available as `RommPlugin.CLI.exe --fix-installations [pluginDir] [--dry-run]`. |
 
 ## Installed-flags repair (automatic on startup and on open)
 
@@ -22,7 +23,9 @@ Records are reconciled with the LaunchBox-side fields (`ApplicationPath` / `Inst
 - game without an active record whose `ApplicationPath`/`Installed` point at missing content → the stale flags are cleared (`Installed = false`, `ApplicationPath = null`), never left as a phantom install;
 - game no longer in LaunchBox → logged and skipped.
 
-Validation is layout-aware: a `FolderGame` record is valid only when the folder contains `_launchbox.json`; `RomFile`/`RomArchive` records require a non-empty file.
+Validation is layout-aware: a `FolderGame` record is valid only when the folder contains `_launchbox.json`; `RomFile`/`RomArchive` records require a non-empty file and must not still be a legacy wrapper archive. A folder without `_launchbox.json` is treated as invalid (flags cleared and re-download queued), never published as a valid install. Platform XMLs are rewritten atomically with timestamped backups and LaunchBox's in-memory data is saved so both copies agree.
+
+The same reconciliation, optionally scoped to selected games, powers the Game Manager **Verify Installation** action and the global **Fix Installation** flow (`InstalledRepairAction.RunDetailed(gameIds)`). A re-queue is skipped (but stale flags are still cleared) when the game has a terminal server-side verdict (`ArchiveIncomplete`, `NeedsLaunchboxConfig`, `CorruptArchive`), so a defective server archive is never retried automatically.
 
 ## Orphan cleanup
 
@@ -37,9 +40,9 @@ Runs on **every install** (success and failure paths in `RommProcessInstallUnins
 - that game's `.part` file,
 - stale `_temp_*` staging dirs next to the game's files.
 
-### Full mode (Clear button)
+### Full mode (Fix Installation / automatic sweeps)
 
-`BtnClear_Click` runs `CleanFull()` after the list cleanup. Conservative on purpose — only unmistakable plugin-owned patterns:
+The Game Manager **Clear** button does **not** run a disk sweep. The conservative `CleanFull()` patterns are used by automatic sweeps and by the explicit **Fix Installation** flow (before removing failed-download leftovers):
 
 - `_temp_<32 hex>` staging dirs under the ROMs root (strict name match, older than 15 minutes),
 - `*.part` files with no matching queue entry (older than 15 minutes),
@@ -47,15 +50,33 @@ Runs on **every install** (success and failure paths in `RommProcessInstallUnins
 
 Game folders and ROMs without an owner are never deleted automatically.
 
-### Explicit mode (Clean Orphans / menu / CLI)
+### Automatic mode (Settings)
+
+`RommCleanupCoordinator` runs the same conservative `CleanFull()` sweep at
+three configurable points (Settings → **Cleanup**):
+
+| Trigger | Setting | Default | Scope |
+|---------|---------|---------|-------|
+| After a successful install | `CleanupAfterInstall` | on | Scoped to that game: its `.part` and stale staging dirs |
+| LaunchBox startup | `CleanupOnStartup` | on | Full conservative sweep, in the background |
+| After a sync | `CleanupAfterSync` | on | Full conservative sweep |
+
+Automatic sweeps are skipped while a download/install is active
+(`Downloading`, `WaitingInstall`, `WaitingUninstall`), never overlap, and are
+coalesced when two triggers fire close together. They never delete
+`Failed`/`Cancelled` payloads — use **Fix Installation** to remove them.
+
+### Explicit mode (Fix Installation / Verify Installation / CLI)
 
 `RommOrphanCleanupPlanner` (`RommPlugin.Core/Services/RommOrphanCleanupPlanner.cs`) builds a plan first and only then removes. It is exposed as:
 
-- the **Clean Orphans** button in the Game Manager,
-- the **RomM: Clean Orphans** LaunchBox menu item,
-- `RommPlugin.CLI.exe --clean-orphans <pluginDir> [--dry-run]`.
+- the **RomM: Fix Installation** LaunchBox menu item and the **Fix Installation** button in Settings (repairs everything, then removes global orphans in one preview/confirmation),
+- the **Verify Installation** button in the Game Manager (per selected game; only artifacts explicitly tied to that game's failed/cancelled queue row, via `BuildForGame`),
+- `RommPlugin.CLI.exe --fix-installations <pluginDir> [--dry-run]`.
 
-In addition to the conservative patterns from `CleanFull()`, it treats files belonging to `Failed`/`Cancelled` queue rows as orphans: the row's `FilePath`, `InstalledPath` and `PartFilePath`. Active transfers (`Pending`, `Downloading`, `Paused`), rows waiting for install/uninstall, and every path referenced by an active installed-games record are protected. The preview shows reason, size and path; then a confirmation is required.
+The legacy CLI commands `--clean-orphans` and `--repair-wrappers` remain available separately. In addition to the conservative `CleanFull()` patterns, the global planner treats files belonging to `Failed`/`Cancelled` queue rows as orphans: the row's `FilePath`, `InstalledPath` and `PartFilePath`. Active transfers (`Pending`, `Downloading`, `Paused`), rows waiting for install/uninstall, and every path referenced by an active installed-games record are protected. The per-game Verify mode never scans generic staging directories. The preview shows reason, size and path; then a confirmation is required when there is something to change/free.
+
+Both Fix and Verify share `InstallationMaintenanceGate` (one maintenance run at a time; a second click is rejected). Fix blocks if any queue item is actively downloading/installing/uninstalling; Verify blocks only if a selected game is active. `Failed`, `Cancelled` and `Installed` rows do not block either flow.
 
 ### Safety rules (all modes)
 
@@ -84,7 +105,10 @@ the same bytes can never succeed, so:
 are missing or invalid (for example a server-side truncated Zip64 stream where
 `_launchbox.json` is unreadable, or the config points at a missing executable).
 Re-downloading the same bytes cannot fix it, so it is **not** retried
-automatically; the unusable file is removed and the task waits for a manual Retry.
+automatically; it is shown as **Blocked (server)** in the Game Manager and the
+unusable file is removed. Fix/re-upload the archive on the RomM server, then use
+**Force Re-download** to clear the marker and retry. Sync, startup and repair
+never reset a terminal verdict on their own.
 
 Failures are logged as `ERROR` with game id, phase, code and path, e.g.
 `[Download] Game 1110 '...' phase=integrity code=CorruptArchive path='...'`.

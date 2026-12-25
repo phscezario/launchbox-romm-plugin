@@ -103,6 +103,29 @@ namespace RommPlugin.Core.Decisions
         }
 
         /// <summary>
+        /// True when <paramref name="errorCode"/> is a server-side/terminal verdict
+        /// that must only be cleared by an explicit user "force re-download".
+        /// </summary>
+        public static bool IsTerminalCode(string errorCode)
+        {
+            if (string.IsNullOrWhiteSpace(errorCode)) return false;
+            return errorCode == Constants.RommConstants.CorruptArchiveMarker
+                || errorCode == Constants.RommConstants.ArchiveIncompleteMarker
+                || errorCode == Constants.RommConstants.NeedsConfigMarker;
+        }
+
+        /// <summary>
+        /// True when the item carries a terminal, server-side failure verdict.
+        /// Automatic retries, re-enqueueing, sync and repair must leave it alone.
+        /// </summary>
+        public static bool IsTerminalBlocked(Models.DownloadItem item)
+        {
+            if (item == null) return false;
+            if (item.Status != Models.DownloadStatus.Failed) return false;
+            return IsTerminalCode(item.ErrorCode) || IsTerminalCode(item.Error);
+        }
+
+        /// <summary>
         /// Exponential backoff with jitter, capped at <see cref="MaxDelay"/>.
         /// <paramref name="attempt"/> is 1-based.
         /// </summary>
@@ -178,9 +201,18 @@ namespace RommPlugin.Core.Decisions
     /// </summary>
     public class ArchiveIncompleteException : Exception
     {
+        /// <summary>Configured executable name missing from the archive, when known.</summary>
+        public string MissingExecutable { get; }
+
         /// <summary>Creates the exception.</summary>
         public ArchiveIncompleteException(string message) : base(message)
         {
+        }
+
+        /// <summary>Creates the exception naming the missing executable.</summary>
+        public ArchiveIncompleteException(string message, string missingExecutable) : base(message)
+        {
+            MissingExecutable = missingExecutable;
         }
     }
 

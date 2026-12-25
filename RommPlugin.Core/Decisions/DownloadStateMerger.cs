@@ -78,6 +78,7 @@ namespace RommPlugin.Core.Decisions
                     var copy = disk.ShallowClone();
                     copy.Status = touched.Status;
                     copy.Error = touched.Error;
+                    copy.ErrorCode = touched.ErrorCode;
                     copy.CompletedAt = touched.CompletedAt;
                     // The stamp travels with the verdict, or the next queue save
                     // in another instance would see a verdict it cannot date and
@@ -134,6 +135,7 @@ namespace RommPlugin.Core.Decisions
             var copy = local.ShallowClone();
             copy.Status = onDisk.Status;
             copy.Error = onDisk.Error;
+            copy.ErrorCode = onDisk.ErrorCode;
             copy.CompletedAt = onDisk.CompletedAt;
             copy.StatusUpdatedAt = onDisk.StatusUpdatedAt;
             return copy;

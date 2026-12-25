@@ -54,10 +54,17 @@
             this.lblBehavior = new System.Windows.Forms.Label();
             this.btnCheckUpdates = new System.Windows.Forms.Button();
             this.btnAbout = new System.Windows.Forms.Button();
+            this.btnFixInstallations = new System.Windows.Forms.Button();
             this.lblSaveBatchSize = new System.Windows.Forms.Label();
             this.nudSaveBatchSize = new System.Windows.Forms.NumericUpDown();
             this.lblSaveBatchSizeHint = new System.Windows.Forms.Label();
+            this.groupBoxCleanup = new System.Windows.Forms.GroupBox();
+            this.cleanupAfterInstall = new System.Windows.Forms.CheckBox();
+            this.cleanupOnStartup = new System.Windows.Forms.CheckBox();
+            this.cleanupAfterSync = new System.Windows.Forms.CheckBox();
+            this.lblCleanupHint = new System.Windows.Forms.Label();
             this.groupBox1.SuspendLayout();
+            this.groupBoxCleanup.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.nudLogRetention)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudAutoSyncInterval)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudSaveBatchSize)).BeginInit();
@@ -534,6 +541,19 @@
             this.btnAbout.Text = "About";
             this.btnAbout.UseVisualStyleBackColor = true;
             this.btnAbout.Click += new System.EventHandler(this.btnAbout_Click);
+            // 
+            // btnFixInstallations
+            // 
+            this.btnFixInstallations.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
+            this.btnFixInstallations.Font = new System.Drawing.Font("Microsoft Sans Serif", 9F);
+            this.btnFixInstallations.ForeColor = System.Drawing.Color.Black;
+            this.btnFixInstallations.Location = new System.Drawing.Point(110, 631);
+            this.btnFixInstallations.Name = "btnFixInstallations";
+            this.btnFixInstallations.Size = new System.Drawing.Size(200, 28);
+            this.btnFixInstallations.TabIndex = 44;
+            this.btnFixInstallations.Text = "Fix Installation";
+            this.btnFixInstallations.UseVisualStyleBackColor = true;
+            this.btnFixInstallations.Click += new System.EventHandler(this.btnFixInstallations_Click);
             //
             // lblBehavior
             // 
@@ -546,12 +566,76 @@
             this.lblBehavior.TabIndex = 27;
             this.lblBehavior.Text = "Behavior:";
             // 
+            // groupBoxCleanup
+            // 
+            this.groupBoxCleanup.Controls.Add(this.lblCleanupHint);
+            this.groupBoxCleanup.Controls.Add(this.cleanupAfterSync);
+            this.groupBoxCleanup.Controls.Add(this.cleanupOnStartup);
+            this.groupBoxCleanup.Controls.Add(this.cleanupAfterInstall);
+            this.groupBoxCleanup.ForeColor = System.Drawing.Color.White;
+            this.groupBoxCleanup.Location = new System.Drawing.Point(26, 484);
+            this.groupBoxCleanup.Name = "groupBoxCleanup";
+            this.groupBoxCleanup.Size = new System.Drawing.Size(274, 140);
+            this.groupBoxCleanup.TabIndex = 43;
+            this.groupBoxCleanup.TabStop = false;
+            this.groupBoxCleanup.Text = "Cleanup";
+            // 
+            // cleanupAfterInstall
+            // 
+            this.cleanupAfterInstall.AutoSize = true;
+            this.cleanupAfterInstall.Font = new System.Drawing.Font("Microsoft Sans Serif", 9F);
+            this.cleanupAfterInstall.ForeColor = System.Drawing.Color.White;
+            this.cleanupAfterInstall.Location = new System.Drawing.Point(12, 20);
+            this.cleanupAfterInstall.Margin = new System.Windows.Forms.Padding(2);
+            this.cleanupAfterInstall.Name = "cleanupAfterInstall";
+            this.cleanupAfterInstall.Size = new System.Drawing.Size(233, 19);
+            this.cleanupAfterInstall.TabIndex = 0;
+            this.cleanupAfterInstall.Text = "Clean leftovers after each install";
+            this.cleanupAfterInstall.UseVisualStyleBackColor = true;
+            // 
+            // cleanupOnStartup
+            // 
+            this.cleanupOnStartup.AutoSize = true;
+            this.cleanupOnStartup.Font = new System.Drawing.Font("Microsoft Sans Serif", 9F);
+            this.cleanupOnStartup.ForeColor = System.Drawing.Color.White;
+            this.cleanupOnStartup.Location = new System.Drawing.Point(12, 42);
+            this.cleanupOnStartup.Margin = new System.Windows.Forms.Padding(2);
+            this.cleanupOnStartup.Name = "cleanupOnStartup";
+            this.cleanupOnStartup.Size = new System.Drawing.Size(207, 19);
+            this.cleanupOnStartup.TabIndex = 1;
+            this.cleanupOnStartup.Text = "Clean stale temp files on startup";
+            this.cleanupOnStartup.UseVisualStyleBackColor = true;
+            // 
+            // cleanupAfterSync
+            // 
+            this.cleanupAfterSync.AutoSize = true;
+            this.cleanupAfterSync.Font = new System.Drawing.Font("Microsoft Sans Serif", 9F);
+            this.cleanupAfterSync.ForeColor = System.Drawing.Color.White;
+            this.cleanupAfterSync.Location = new System.Drawing.Point(12, 64);
+            this.cleanupAfterSync.Margin = new System.Windows.Forms.Padding(2);
+            this.cleanupAfterSync.Name = "cleanupAfterSync";
+            this.cleanupAfterSync.Size = new System.Drawing.Size(205, 19);
+            this.cleanupAfterSync.TabIndex = 2;
+            this.cleanupAfterSync.Text = "Clean stale temp files after a sync";
+            this.cleanupAfterSync.UseVisualStyleBackColor = true;
+            // 
+            // lblCleanupHint
+            // 
+            this.lblCleanupHint.Font = new System.Drawing.Font("Microsoft Sans Serif", 8.25F, System.Drawing.FontStyle.Italic);
+            this.lblCleanupHint.ForeColor = System.Drawing.Color.Gainsboro;
+            this.lblCleanupHint.Location = new System.Drawing.Point(12, 86);
+            this.lblCleanupHint.Name = "lblCleanupHint";
+            this.lblCleanupHint.Size = new System.Drawing.Size(250, 44);
+            this.lblCleanupHint.TabIndex = 3;
+            this.lblCleanupHint.Text = "Failed downloads are kept for retry. Use Fix Installation to remove them.";
+            // 
             // RommSettingsForm
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 13F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(30)))), ((int)(((byte)(30)))), ((int)(((byte)(30)))));
             this.ClientSize = new System.Drawing.Size(620, 667);
+            this.Controls.Add(this.groupBoxCleanup);
             this.Controls.Add(this.isAdmin);
             this.Controls.Add(this.forcePushToServer);
             this.Controls.Add(this.lblAutoSyncInterval);
@@ -561,6 +645,7 @@
             this.Controls.Add(this.nudSaveBatchSize);
             this.Controls.Add(this.lblSaveBatchSizeHint);
             this.Controls.Add(this.btnAbout);
+            this.Controls.Add(this.btnFixInstallations);
             this.Controls.Add(this.btnCheckUpdates);
             this.Controls.Add(this.lblBehavior);
             this.Controls.Add(this.lblLogRetentionHint);
@@ -592,6 +677,8 @@
             this.Load += new System.EventHandler(this.RommSettingsForm_Load);
             this.groupBox1.ResumeLayout(false);
             this.groupBox1.PerformLayout();
+            this.groupBoxCleanup.ResumeLayout(false);
+            this.groupBoxCleanup.PerformLayout();
             ((System.ComponentModel.ISupportInitialize)(this.nudLogRetention)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudAutoSyncInterval)).EndInit();
             ((System.ComponentModel.ISupportInitialize)(this.nudSaveBatchSize)).EndInit();
@@ -636,11 +723,17 @@
         private System.Windows.Forms.Label lblBehavior;
         private System.Windows.Forms.Button btnCheckUpdates;
         private System.Windows.Forms.Button btnAbout;
+        private System.Windows.Forms.Button btnFixInstallations;
         private System.Windows.Forms.Label lblAutoSyncInterval;
         private System.Windows.Forms.NumericUpDown nudAutoSyncInterval;
         private System.Windows.Forms.Label lblAutoSyncIntervalHint;
         private System.Windows.Forms.Label lblSaveBatchSize;
         private System.Windows.Forms.NumericUpDown nudSaveBatchSize;
         private System.Windows.Forms.Label lblSaveBatchSizeHint;
+        private System.Windows.Forms.GroupBox groupBoxCleanup;
+        private System.Windows.Forms.CheckBox cleanupAfterInstall;
+        private System.Windows.Forms.CheckBox cleanupOnStartup;
+        private System.Windows.Forms.CheckBox cleanupAfterSync;
+        private System.Windows.Forms.Label lblCleanupHint;
     }
 }

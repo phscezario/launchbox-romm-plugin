@@ -38,7 +38,7 @@ namespace RommPlugin.UI.Forms
             this.btnUninstall = new System.Windows.Forms.Button();
             this.btnUninstallAll = new System.Windows.Forms.Button();
             this.btnClear = new System.Windows.Forms.Button();
-            this.btnCleanOrphans = new System.Windows.Forms.Button();
+            this.btnVerifyInstallation = new System.Windows.Forms.Button();
             this.lblSummary = new System.Windows.Forms.Label();
             ((System.ComponentModel.ISupportInitialize)(this.dgvGames)).BeginInit();
             this.pnlButtons.SuspendLayout();
@@ -152,7 +152,7 @@ namespace RommPlugin.UI.Forms
             this.pnlButtons.Controls.Add(this.btnUninstall);
             this.pnlButtons.Controls.Add(this.btnUninstallAll);
             this.pnlButtons.Controls.Add(this.btnClear);
-            this.pnlButtons.Controls.Add(this.btnCleanOrphans);
+            this.pnlButtons.Controls.Add(this.btnVerifyInstallation);
             this.pnlButtons.Dock = System.Windows.Forms.DockStyle.Bottom;
             this.pnlButtons.Location = new System.Drawing.Point(0, 430);
             this.pnlButtons.Name = "pnlButtons";
@@ -236,27 +236,27 @@ namespace RommPlugin.UI.Forms
             this.btnClear.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(60)))), ((int)(((byte)(60)))), ((int)(((byte)(60)))));
             this.btnClear.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnClear.ForeColor = System.Drawing.Color.White;
-            this.btnClear.Location = new System.Drawing.Point(660, 7);
+            this.btnClear.Location = new System.Drawing.Point(654, 7);
             this.btnClear.Name = "btnClear";
-            this.btnClear.Size = new System.Drawing.Size(110, 35);
+            this.btnClear.Size = new System.Drawing.Size(96, 35);
             this.btnClear.TabIndex = 6;
             this.btnClear.Text = "Clear";
             this.btnClear.UseVisualStyleBackColor = false;
             this.btnClear.Click += new System.EventHandler(this.BtnClear_Click);
             //
-            // btnCleanOrphans
+            // btnVerifyInstallation
             //
-            this.btnCleanOrphans.Anchor = System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left;
-            this.btnCleanOrphans.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(60)))), ((int)(((byte)(60)))), ((int)(((byte)(60)))));
-            this.btnCleanOrphans.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
-            this.btnCleanOrphans.ForeColor = System.Drawing.Color.White;
-            this.btnCleanOrphans.Location = new System.Drawing.Point(780, 7);
-            this.btnCleanOrphans.Name = "btnCleanOrphans";
-            this.btnCleanOrphans.Size = new System.Drawing.Size(110, 35);
-            this.btnCleanOrphans.TabIndex = 7;
-            this.btnCleanOrphans.Text = "Clean Orphans";
-            this.btnCleanOrphans.UseVisualStyleBackColor = false;
-            this.btnCleanOrphans.Click += new System.EventHandler(this.BtnCleanOrphans_Click);
+            this.btnVerifyInstallation.Anchor = System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left;
+            this.btnVerifyInstallation.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(60)))), ((int)(((byte)(60)))), ((int)(((byte)(60)))));
+            this.btnVerifyInstallation.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnVerifyInstallation.ForeColor = System.Drawing.Color.White;
+            this.btnVerifyInstallation.Location = new System.Drawing.Point(756, 7);
+            this.btnVerifyInstallation.Name = "btnVerifyInstallation";
+            this.btnVerifyInstallation.Size = new System.Drawing.Size(134, 35);
+            this.btnVerifyInstallation.TabIndex = 7;
+            this.btnVerifyInstallation.Text = "Verify Installation";
+            this.btnVerifyInstallation.UseVisualStyleBackColor = false;
+            this.btnVerifyInstallation.Click += new System.EventHandler(this.BtnVerifyInstallation_Click);
             //
             // lblSummary
             //
@@ -305,7 +305,7 @@ namespace RommPlugin.UI.Forms
         private System.Windows.Forms.Button btnUninstall;
         private System.Windows.Forms.Button btnUninstallAll;
         private System.Windows.Forms.Button btnClear;
-        private System.Windows.Forms.Button btnCleanOrphans;
+        private System.Windows.Forms.Button btnVerifyInstallation;
         private System.Windows.Forms.Label lblSummary;
     }
 }
