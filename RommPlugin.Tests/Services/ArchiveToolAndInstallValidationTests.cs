@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
 using System.Text;
+using System.Threading;
 using RommPlugin.Core.Constants;
 using RommPlugin.Core.Decisions;
 using RommPlugin.Core.Helpers;
@@ -55,6 +58,28 @@ namespace RommPlugin.Tests.Services
             Assert.True(probe.IsArchive);
             Assert.True(probe.HasLaunchboxConfig);
             ArchiveTool.ValidateLaunchboxConfig(zip, probe);
+        }
+
+        [Fact]
+        public void DefaultArchiveTimeouts_AreInfinite()
+        {
+            // Archive listing, entry reads and extraction must not abort on a
+            // short timeout: slow/weak PCs may need a long time. If truly hung,
+            // restarting LaunchBox is acceptable.
+            var timeoutFields = typeof(ArchiveTool)
+                .GetFields(BindingFlags.NonPublic | BindingFlags.Static)
+                .Where(f => f.Name.StartsWith("Default", StringComparison.Ordinal) &&
+                            f.Name.EndsWith("Timeout", StringComparison.Ordinal))
+                .ToList();
+
+            Assert.NotEmpty(timeoutFields);
+            foreach (var field in timeoutFields)
+            {
+                var timeout = (TimeSpan)field.GetValue(null);
+                Assert.True(
+                    timeout == Timeout.InfiniteTimeSpan || timeout == TimeSpan.MaxValue,
+                    $"{field.Name} must wait indefinitely, but was {timeout}");
+            }
         }
 
         [Fact]

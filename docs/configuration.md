@@ -2,6 +2,8 @@
 
 All plugin settings are stored in `settings.json` inside the plugin folder. A template is provided in `settings.example.json`.
 
+Saving settings in the Settings dialog applies them immediately to the running plugin (server URL and authentication, ROMs path, sync/install/cleanup behavior, logger and language) without restarting LaunchBox.
+
 ## Settings Fields
 
 ### Connection

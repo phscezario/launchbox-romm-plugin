@@ -199,6 +199,17 @@ namespace RommPlugin.UI.Forms
             RommPluginStorage.Save(settings);
             RommLogger.Initialize(settings.SaveLogs, settings.LogRetentionDays);
 
+            // Push the saved values into long-lived services (API base URL/auth,
+            // download queue ROMs path/base URL/auth) so no restart is required.
+            try
+            {
+                ServiceLocator.ApplySettings(settings);
+            }
+            catch (Exception ex)
+            {
+                RommLogger.LogError($"Failed to apply saved settings to running services: {ex.Message}");
+            }
+
             var localeFolder = RommPaths.LocalesFolder;
             try
             {

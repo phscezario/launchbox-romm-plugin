@@ -25,10 +25,11 @@ namespace RommPlugin.ApiClient
         void SetBearerAuthentication(string token);
 
         /// <summary>
-        /// Applies authentication settings from the given plugin settings.
-        /// Uses the client API token if present, otherwise falls back to username/password.
+        /// Applies connection and authentication settings from the given plugin
+        /// settings. Updates the base URL (when provided) and uses the client
+        /// API token if present, otherwise falls back to username/password.
         /// </summary>
-        /// <param name="settings">The plugin settings containing credentials.</param>
+        /// <param name="settings">The plugin settings containing the server URL and credentials.</param>
         void ApplyAuthentication(RommPluginSettings settings);
 
         /// <summary>

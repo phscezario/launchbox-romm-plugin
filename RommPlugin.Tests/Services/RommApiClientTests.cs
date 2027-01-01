@@ -443,6 +443,37 @@ namespace RommPlugin.Tests.Services
         }
 
         [Fact]
+        public async Task ApplySettings_UpdatesBaseUrlAndAuthenticationForLaterRequests()
+        {
+            var game = new RommGame { Id = 7, Name = "Test" };
+            var handler = new MockHttpMessageHandler(
+                new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(JsonConvert.SerializeObject(game), Encoding.UTF8, "application/json")
+                });
+            var client = new HttpClient(handler) { BaseAddress = new Uri(BaseUrl) };
+            var api = new RommApiClient(client);
+
+            api.ApplySettings(new RommPluginSettings
+            {
+                RommBaseUrl = "http://new-host:7777",
+                ClientApiToken = "new-token",
+                Username = "old-user",
+                Password = "old-pass"
+            });
+
+            await api.GetGameByIdAsync(7);
+
+            Assert.Single(handler.Requests);
+            var url = handler.Requests[0].RequestUri.ToString();
+            Assert.StartsWith("http://new-host:7777/", url);
+            Assert.Contains("/api/roms/7", url);
+            var header = client.DefaultRequestHeaders.Authorization;
+            Assert.Equal("Bearer", header.Scheme);
+            Assert.Equal("new-token", header.Parameter);
+        }
+
+        [Fact]
         public void ApplyAuthentication_UsesBearer_WhenTokenProvided()
         {
             var handler = new MockHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK));

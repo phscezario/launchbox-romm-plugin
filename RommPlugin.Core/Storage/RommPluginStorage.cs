@@ -20,12 +20,21 @@ namespace RommPlugin.Core.Storage
         /// <returns>The deserialized <see cref="RommPluginSettings"/> instance.</returns>
         public static RommPluginSettings Load()
         {
+            return LoadFrom(RommPaths.SettingsFile);
+        }
+
+        /// <summary>
+        /// Loads the plugin settings from a specific file. Test seam for isolated
+        /// settings round-trips without touching the live settings.json.
+        /// </summary>
+        internal static RommPluginSettings LoadFrom(string settingsFile)
+        {
             try
             {
-                if (!File.Exists(RommPaths.SettingsFile))
+                if (!File.Exists(settingsFile))
                     return new RommPluginSettings();
 
-                var json = File.ReadAllText(RommPaths.SettingsFile);
+                var json = File.ReadAllText(settingsFile);
                 var settings = JsonConvert.DeserializeObject<RommPluginSettings>(json) ?? new RommPluginSettings();
 
                 if (!string.IsNullOrEmpty(settings.Password) && SecureCredentialStorage.IsEncrypted(settings.Password))
@@ -49,34 +58,34 @@ namespace RommPlugin.Core.Storage
         /// <param name="settings">The settings to save.</param>
         public static void Save(RommPluginSettings settings)
         {
+            SaveTo(RommPaths.SettingsFile, settings);
+        }
+
+        /// <summary>
+        /// Saves the plugin settings to a specific file, encrypting sensitive
+        /// credentials before writing. Copies every property via JSON so new
+        /// settings can never be silently dropped by a hand-written clone.
+        /// </summary>
+        internal static void SaveTo(string settingsFile, RommPluginSettings settings)
+        {
             try
             {
-                var clone = new RommPluginSettings
-                {
-                    RommBaseUrl = settings.RommBaseUrl,
-                    Username = settings.Username,
-                    Password = string.IsNullOrEmpty(settings.Password) ? settings.Password : SecureCredentialStorage.Encrypt(settings.Password),
-                    ClientApiToken = string.IsNullOrEmpty(settings.ClientApiToken) ? settings.ClientApiToken : SecureCredentialStorage.Encrypt(settings.ClientApiToken),
-                    RomsPath = settings.RomsPath,
-                    KeepLocalData = settings.KeepLocalData,
-                    SaveLogs = settings.SaveLogs,
-                    ProcessPendingOnStartup = settings.ProcessPendingOnStartup,
-                    Language = settings.Language,
-                    ForceFullResync = settings.ForceFullResync,
-                    ForcePushToServer = settings.ForcePushToServer,
-                    LastAutoSyncAt = settings.LastAutoSyncAt,
-                    LogRetentionDays = settings.LogRetentionDays,
-                    PublicScreenshots = settings.PublicScreenshots,
-                    UpdateStatsOnGameLaunch = settings.UpdateStatsOnGameLaunch,
-                    IsAdmin = settings.IsAdmin,
-                    AutoUpdateEnabled = settings.AutoUpdateEnabled,
-                    AutoSyncIntervalDays = settings.AutoSyncIntervalDays,
-                    SaveBatchSize = settings.SaveBatchSize,
-                    LastSelectedPlatformIds = settings.LastSelectedPlatformIds
-                };
+                if (settings == null)
+                    return;
+
+                // Full round-trip clone: every current and future public setting
+                // is preserved without maintaining a manual field list here.
+                var clone = JsonConvert.DeserializeObject<RommPluginSettings>(
+                    JsonConvert.SerializeObject(settings)) ?? new RommPluginSettings();
+
+                if (!string.IsNullOrEmpty(clone.Password))
+                    clone.Password = SecureCredentialStorage.Encrypt(clone.Password);
+
+                if (!string.IsNullOrEmpty(clone.ClientApiToken))
+                    clone.ClientApiToken = SecureCredentialStorage.Encrypt(clone.ClientApiToken);
 
                 var json = JsonConvert.SerializeObject(clone, Formatting.Indented);
-                SafeFileWriter.WriteAllText(RommPaths.SettingsFile, json);
+                SafeFileWriter.WriteAllText(settingsFile, json);
             }
             catch (Exception ex)
             {

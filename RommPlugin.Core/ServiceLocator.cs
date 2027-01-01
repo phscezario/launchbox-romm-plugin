@@ -1,5 +1,7 @@
 using System;
 using Microsoft.Extensions.DependencyInjection;
+using RommPlugin.Core.Models;
+using RommPlugin.Core.Services;
 
 namespace RommPlugin.Core
 {
@@ -62,6 +64,28 @@ namespace RommPlugin.Core
         public static T GetServiceOrDefault<T>() where T : class
         {
             return Current.GetService<T>();
+        }
+
+        /// <summary>
+        /// Propagates freshly saved settings to every registered
+        /// <see cref="IRuntimeSettingsConsumer"/> (for example the API client
+        /// and download queue) so changes take effect without a restart.
+        /// No-op when the service locator has not been initialized yet.
+        /// </summary>
+        /// <param name="settings">The newly saved plugin settings.</param>
+        public static void ApplySettings(RommPluginSettings settings)
+        {
+            if (settings == null)
+                return;
+
+            var provider = _current;
+            if (provider == null)
+                return;
+
+            foreach (var consumer in provider.GetServices<IRuntimeSettingsConsumer>())
+            {
+                consumer?.ApplySettings(settings);
+            }
         }
     }
 }

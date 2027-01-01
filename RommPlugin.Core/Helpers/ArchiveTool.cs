@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using Newtonsoft.Json;
 using RommPlugin.Core.Constants;
 using RommPlugin.Core.Decisions;
@@ -57,9 +58,14 @@ namespace RommPlugin.Core.Helpers
         private static string _sevenZipPath;
         private static bool _sevenZipResolved;
 
-        private static readonly TimeSpan DefaultListTimeout = TimeSpan.FromMinutes(5);
-        private static readonly TimeSpan DefaultEntryReadTimeout = TimeSpan.FromMinutes(10);
-        private static readonly TimeSpan DefaultExtractTimeout = TimeSpan.FromHours(12);
+        // Archive operations (listing, entry reads and extraction) must not
+        // abort on a timeout: on weak machines or large/slow archives they can
+        // legitimately take a long time. If a process is truly hung the user
+        // can restart LaunchBox. Explicit overload timeouts remain available
+        // for callers that need a bounded operation.
+        private static readonly TimeSpan DefaultListTimeout = Timeout.InfiniteTimeSpan;
+        private static readonly TimeSpan DefaultEntryReadTimeout = Timeout.InfiniteTimeSpan;
+        private static readonly TimeSpan DefaultExtractTimeout = Timeout.InfiniteTimeSpan;
         private const string ConfigFileName = RommConstants.LaunchboxConfigFile;
 
         /// <summary>
@@ -817,15 +823,25 @@ namespace RommPlugin.Core.Helpers
                 process.BeginOutputReadLine();
                 process.BeginErrorReadLine();
 
-                var timeoutMs = timeout == TimeSpan.MaxValue
-                    ? int.MaxValue
-                    : (int)Math.Min(int.MaxValue, Math.Max(1, timeout.TotalMilliseconds));
+                var isInfiniteTimeout = timeout == Timeout.InfiniteTimeSpan
+                    || timeout == TimeSpan.MaxValue
+                    || timeout.TotalMilliseconds < 0;
 
-                if (!process.WaitForExit(timeoutMs))
+                if (isInfiniteTimeout)
                 {
-                    result.TimedOut = true;
-                    try { process.Kill(); } catch { }
-                    try { process.WaitForExit(5000); } catch { }
+                    // Wait indefinitely: extraction/listing of large archives on
+                    // slow disks or weak CPUs must be allowed to finish.
+                    process.WaitForExit();
+                }
+                else
+                {
+                    var timeoutMs = (int)Math.Min(int.MaxValue, Math.Max(1, timeout.TotalMilliseconds));
+                    if (!process.WaitForExit(timeoutMs))
+                    {
+                        result.TimedOut = true;
+                        try { process.Kill(); } catch { }
+                        try { process.WaitForExit(5000); } catch { }
+                    }
                 }
 
                 // Flush the async readers before reading the buffers.

@@ -109,13 +109,16 @@ Manager and the unusable file is removed. Fix/re-upload the archive on the RomM
 server, then use **Force Re-download** to clear the marker and retry. Sync,
 startup and repair never reset a terminal verdict on their own.
 
-Local read/extraction problems are **not** server verdicts. If reading
-`_launchbox.json` for the fail-fast check times out (large Zip64 archives), the
-check is skipped and installation proceeds. If 7-Zip reports a fatal extraction
-error (exit code 2) or the extracted folder is missing the config even though the
-archive listing contained it, the install fails with a transient
-`ArchiveExtractFailed` code: the downloaded archive is kept for Retry and the row
-is never shown as **Blocked (server)**.
+Local read/extraction problems are **not** server verdicts. Archive listing,
+entry reads and extraction have no default timeout, so slow machines and large
+Zip64 archives are not aborted on a short timeout (if a process is truly hung,
+restarting LaunchBox is acceptable). If reading `_launchbox.json` for the
+fail-fast check still fails locally, the check is skipped and installation
+proceeds. If 7-Zip reports a fatal extraction error (exit code 2) or the
+extracted folder is missing the config even though the archive listing contained
+it, the install fails with a transient `ArchiveExtractFailed` code: the
+downloaded archive is kept for Retry and the row is never shown as
+**Blocked (server)**.
 
 ## Ordering
 

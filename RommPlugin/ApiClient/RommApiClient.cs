@@ -11,6 +11,7 @@ using Newtonsoft.Json;
 using RommPlugin.Core.Constants;
 using RommPlugin.Core.Logging;
 using RommPlugin.Core.Models;
+using RommPlugin.Core.Services;
 
 namespace RommPlugin.ApiClient
 {
@@ -39,9 +40,13 @@ namespace RommPlugin.ApiClient
     /// <summary>
     /// Provides methods for interacting with a Romm server API.
     /// </summary>
-    public class RommApiClient : IRommApiClient
+    public class RommApiClient : IRommApiClient, IRuntimeSettingsConsumer
     {
         private readonly HttpClient _http;
+        // Kept separately from HttpClient.BaseAddress because BaseAddress is
+        // immutable after the first request; URLs are resolved against this
+        // mutable value so a settings change can switch servers live.
+        private volatile string _baseUrl;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="RommApiClient"/> class.
@@ -49,9 +54,11 @@ namespace RommPlugin.ApiClient
         /// <param name="baseUrl">The base URL of the Romm server.</param>
         public RommApiClient(string baseUrl)
         {
+            var resolvedBaseUrl = string.IsNullOrWhiteSpace(baseUrl) ? "http://localhost" : baseUrl.Trim();
+            _baseUrl = resolvedBaseUrl;
             _http = new HttpClient
             {
-                BaseAddress = new Uri(baseUrl.TrimEnd('/')),
+                BaseAddress = new Uri(resolvedBaseUrl.TrimEnd('/')),
                 Timeout = TimeSpan.FromSeconds(RommConstants.HttpTimeoutSeconds)
             };
         }
@@ -59,6 +66,7 @@ namespace RommPlugin.ApiClient
         internal RommApiClient(HttpClient httpClient)
         {
             _http = httpClient;
+            _baseUrl = httpClient?.BaseAddress?.ToString();
         }
 
         /// <inheritdoc/>
@@ -87,6 +95,12 @@ namespace RommPlugin.ApiClient
         /// <inheritdoc/>
         public void ApplyAuthentication(RommPluginSettings settings)
         {
+            if (settings == null)
+                return;
+
+            if (!string.IsNullOrWhiteSpace(settings.RommBaseUrl))
+                _baseUrl = settings.RommBaseUrl.Trim();
+
             if (!string.IsNullOrWhiteSpace(settings.ClientApiToken))
             {
                 SetBearerAuthentication(settings.ClientApiToken.Trim());
@@ -98,9 +112,28 @@ namespace RommPlugin.ApiClient
         }
 
         /// <inheritdoc/>
+        public void ApplySettings(RommPluginSettings settings)
+        {
+            ApplyAuthentication(settings);
+        }
+
+        private Uri ResolveUri(string url)
+        {
+            if (Uri.TryCreate(url, UriKind.Absolute, out var absolute))
+                return absolute;
+
+            var baseUrl = _baseUrl;
+            if (string.IsNullOrWhiteSpace(baseUrl))
+                return new Uri(url, UriKind.Relative);
+
+            var baseUri = new Uri(baseUrl.TrimEnd('/') + "/");
+            return new Uri(baseUri, url);
+        }
+
+        /// <inheritdoc/>
         public async Task<List<RommPlatform>> GetPlatformsAsync()
         {
-            using (var response = await _http.GetAsync("/api/platforms"))
+            using (var response = await _http.GetAsync(ResolveUri("/api/platforms")))
             {
                 response.EnsureSuccessStatusCode();
 
@@ -129,7 +162,7 @@ namespace RommPlugin.ApiClient
                           $"with_char_index=false&" +
                           $"with_filter_values=false";
 
-                using (var response = await _http.GetAsync(url))
+                using (var response = await _http.GetAsync(ResolveUri(url)))
                 {
                 response.EnsureSuccessStatusCode();
 
@@ -161,7 +194,7 @@ namespace RommPlugin.ApiClient
         /// <inheritdoc/>
         public async Task<RommGame> GetGameByIdAsync(int gameId)
         {
-            using (var response = await _http.GetAsync($"/api/roms/{gameId}"))
+            using (var response = await _http.GetAsync(ResolveUri($"/api/roms/{gameId}")))
             {
                 response.EnsureSuccessStatusCode();
 
@@ -216,7 +249,7 @@ namespace RommPlugin.ApiClient
                             );
 
                             using (var response = await _http.PutAsync(
-                                $"api/roms/{gameId}?remove_cover=false&unmatch_metadata=false",
+                                ResolveUri($"api/roms/{gameId}?remove_cover=false&unmatch_metadata=false"),
                                 content
                             ))
                             {
@@ -248,7 +281,7 @@ namespace RommPlugin.ApiClient
                     else
                     {
                         using (var response = await _http.PutAsync(
-                            $"api/roms/{gameId}?remove_cover=false&unmatch_metadata=false",
+                            ResolveUri($"api/roms/{gameId}?remove_cover=false&unmatch_metadata=false"),
                             content
                         ))
                         {
@@ -298,7 +331,7 @@ namespace RommPlugin.ApiClient
 
             for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                using (var response = await _http.PutAsync($"api/roms/{gameId}?remove_cover=false&unmatch_metadata=true", null))
+                using (var response = await _http.PutAsync(ResolveUri($"api/roms/{gameId}?remove_cover=false&unmatch_metadata=true"), null))
                 {
                 if (response.IsSuccessStatusCode)
                 {
@@ -331,19 +364,10 @@ namespace RommPlugin.ApiClient
         {
             url = url.Replace(" ", "%20");
 
-            if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            using (var response = await _http.GetAsync(ResolveUri(url)))
             {
-                using (var response = await _http.GetAsync(uri))
-                {
-                    response.EnsureSuccessStatusCode();
-                    return await response.Content.ReadAsByteArrayAsync();
-                }
-            }
-
-            using (var relativeResponse = await _http.GetAsync(url))
-            {
-                relativeResponse.EnsureSuccessStatusCode();
-                return await relativeResponse.Content.ReadAsByteArrayAsync();
+                response.EnsureSuccessStatusCode();
+                return await response.Content.ReadAsByteArrayAsync();
             }
         }
 
@@ -365,7 +389,7 @@ namespace RommPlugin.ApiClient
                     content.Add(fileContent, "screenshotFile", fileName);
 
                     using (var response = await _http.PostAsync(
-                        $"api/screenshots?rom_id={gameId}", content, cts.Token))
+                        ResolveUri($"api/screenshots?rom_id={gameId}"), content, cts.Token))
                     {
                         await ThrowIfNotSuccessAsync(response);
 
@@ -389,7 +413,7 @@ using (var cts = new CancellationTokenSource())
                     var json = JsonConvert.SerializeObject(new { is_public = true });
                     using (var content = new StringContent(json, Encoding.UTF8, "application/json"))
                     using (var response = await _http.PutAsync(
-                        $"api/screenshots/{screenshotId}", content, cts.Token))
+                        ResolveUri($"api/screenshots/{screenshotId}"), content, cts.Token))
                     {
                         await ThrowIfNotSuccessAsync(response);
                     }
@@ -404,7 +428,7 @@ using (var cts = new CancellationTokenSource())
             return await ExecuteWithRetryAsync(async () =>
             {
                 using (var response = await _http.GetAsync(
-                    $"/api/play-sessions?rom_id={romId}&limit={RommConstants.ApiPageSize}"))
+                    ResolveUri($"/api/play-sessions?rom_id={romId}&limit={RommConstants.ApiPageSize}")))
                 {
                 await ThrowIfNotSuccessAsync(response);
                 var json = await response.Content.ReadAsStringAsync();
@@ -420,7 +444,7 @@ using (var cts = new CancellationTokenSource())
             {
                 var json = JsonConvert.SerializeObject(payload);
                 using (var content = new StringContent(json, Encoding.UTF8, "application/json"))
-                using (var response = await _http.PostAsync("/api/play-sessions", content))
+                using (var response = await _http.PostAsync(ResolveUri("/api/play-sessions"), content))
                 {
                     await ThrowIfNotSuccessAsync(response);
                     var responseJson = await response.Content.ReadAsStringAsync();
@@ -435,7 +459,7 @@ using (var cts = new CancellationTokenSource())
             await ExecuteWithRetryAsync(async () =>
             {
                 using (var response = await _http.PutAsync(
-                    $"api/roms/{gameId}/props?update_last_played=true", null))
+                    ResolveUri($"api/roms/{gameId}/props?update_last_played=true"), null))
                 {
                 await ThrowIfNotSuccessAsync(response);
                 return true;
@@ -570,7 +594,7 @@ using (var cts = new CancellationTokenSource())
             {
                 cts.CancelAfter(TimeSpan.FromSeconds(RommConstants.UploadTimeoutSeconds));
 
-                using (var response = await _http.GetAsync($"/api/screenshots/{screenshotId}/content", cts.Token))
+                using (var response = await _http.GetAsync(ResolveUri($"/api/screenshots/{screenshotId}/content"), cts.Token))
                 {
                 response.EnsureSuccessStatusCode();
 
