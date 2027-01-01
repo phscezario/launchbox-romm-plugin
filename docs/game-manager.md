@@ -102,13 +102,28 @@ the same bytes can never succeed, so:
    unreadable local `.zip` is discarded and re-downloaded instead of reprocessed.
 
 `ArchiveIncomplete` is different: the archive is readable/valid but its contents
-are missing or invalid (for example a server-side truncated Zip64 stream where
-`_launchbox.json` is unreadable, or the config points at a missing executable).
-Re-downloading the same bytes cannot fix it, so it is **not** retried
-automatically; it is shown as **Blocked (server)** in the Game Manager and the
-unusable file is removed. Fix/re-upload the archive on the RomM server, then use
-**Force Re-download** to clear the marker and retry. Sync, startup and repair
-never reset a terminal verdict on their own.
+are missing or invalid (for example the config is definitively invalid or points
+at a missing executable). Re-downloading the same bytes cannot fix it, so it is
+**not** retried automatically; it is shown as **Blocked (server)** in the Game
+Manager and the unusable file is removed. Fix/re-upload the archive on the RomM
+server, then use **Force Re-download** to clear the marker and retry. Sync,
+startup and repair never reset a terminal verdict on their own.
+
+Local read/extraction problems are **not** server verdicts. If reading
+`_launchbox.json` for the fail-fast check times out (large Zip64 archives), the
+check is skipped and installation proceeds. If 7-Zip reports a fatal extraction
+error (exit code 2) or the extracted folder is missing the config even though the
+archive listing contained it, the install fails with a transient
+`ArchiveExtractFailed` code: the downloaded archive is kept for Retry and the row
+is never shown as **Blocked (server)**.
+
+## Ordering
+
+The Game Manager list follows a fixed hierarchy: downloading/installing rows
+(plus paused/failed/waiting-uninstall queue work) on top, then `Pending` rows,
+then uninstalled games (most recently uninstalled first), then installed and
+remaining games. Each alphabetical group is sorted by display name, with the game
+id as the final deterministic tie-breaker.
 
 Failures are logged as `ERROR` with game id, phase, code and path, e.g.
 `[Download] Game 1110 '...' phase=integrity code=CorruptArchive path='...'`.

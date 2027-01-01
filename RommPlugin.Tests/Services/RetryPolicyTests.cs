@@ -44,6 +44,9 @@ namespace RommPlugin.Tests.Services
             Assert.Equal(
                 RetryDisposition.Permanent,
                 RetryPolicy.ClassifyException(new RommPermanentException("no")));
+            Assert.Equal(
+                RetryDisposition.Transient,
+                RetryPolicy.ClassifyException(new ArchiveTransientException("extraction failed")));
         }
 
         [Fact]
@@ -73,6 +76,7 @@ namespace RommPlugin.Tests.Services
             Assert.False(RetryPolicy.IsTerminalCode(null));
             Assert.False(RetryPolicy.IsTerminalCode(""));
             Assert.False(RetryPolicy.IsTerminalCode("InstallFailed"));
+            Assert.False(RetryPolicy.IsTerminalCode("ArchiveExtractFailed"));
             Assert.False(RetryPolicy.IsTerminalCode("WrapperUnwrapFailed"));
             Assert.False(RetryPolicy.IsTerminalCode("Http502"));
         }

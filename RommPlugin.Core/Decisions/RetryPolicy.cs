@@ -195,6 +195,25 @@ namespace RommPlugin.Core.Decisions
     }
 
     /// <summary>
+    /// A local/transient failure while reading or extracting a downloaded
+    /// archive (timeout, 7-Zip fatal error, partial extraction). The archive is
+    /// not proven defective, so the installer keeps it for retry and never marks
+    /// the game as blocked on the server.
+    /// </summary>
+    public class ArchiveTransientException : Exception
+    {
+        /// <summary>Stable error code persisted on the queue item.</summary>
+        public string ErrorCode { get; }
+
+        /// <summary>Creates the exception.</summary>
+        public ArchiveTransientException(string message, string errorCode = "ArchiveTransient")
+            : base(message)
+        {
+            ErrorCode = string.IsNullOrWhiteSpace(errorCode) ? "ArchiveTransient" : errorCode;
+        }
+    }
+
+    /// <summary>
     /// A downloaded archive is a valid archive but its contents are incomplete
     /// or invalid (e.g. the server generated a truncated Zip64 stream). Unlike a
     /// corrupt download, re-downloading the same bytes cannot fix it.

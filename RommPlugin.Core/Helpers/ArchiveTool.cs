@@ -58,6 +58,7 @@ namespace RommPlugin.Core.Helpers
         private static bool _sevenZipResolved;
 
         private static readonly TimeSpan DefaultListTimeout = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan DefaultEntryReadTimeout = TimeSpan.FromMinutes(10);
         private static readonly TimeSpan DefaultExtractTimeout = TimeSpan.FromHours(12);
         private const string ConfigFileName = RommConstants.LaunchboxConfigFile;
 
@@ -190,8 +191,12 @@ namespace RommPlugin.Core.Helpers
 
             if (!TryReadArchiveEntryText(archivePath, configEntry, out var json, out var readError))
             {
-                throw new ArchiveIncompleteException(
-                    $"{ConfigFileName} could not be read from the archive: {readError}");
+                // Reading the entry is an optimization (fail fast before
+                // extracting gigabytes). A timeout or local read failure is not
+                // proof that the server archive is incomplete: skip validation
+                // and let the extract/install pass make the final call.
+                RommLogger.Log($"[Archive] {ConfigFileName} could not be read from '{archivePath}' ({readError}); skipping fail-fast validation");
+                return;
             }
 
             if (string.IsNullOrWhiteSpace(json) || !LooksLikeValidConfigText(json))
@@ -249,7 +254,8 @@ namespace RommPlugin.Core.Helpers
             string archivePath,
             string entryPath,
             out string text,
-            out string error)
+            out string error,
+            TimeSpan? timeout = null)
         {
             text = null;
             error = null;
@@ -300,7 +306,7 @@ namespace RommPlugin.Core.Helpers
             {
                 Directory.CreateDirectory(tempDir);
                 var args = $"e -y -bd -o\"{tempDir}\" \"{archivePath}\" \"{normalizedEntry}\"";
-                var result = RunProcess(sevenZip, args, TimeSpan.FromMinutes(2));
+                var result = RunProcess(sevenZip, args, timeout ?? DefaultEntryReadTimeout);
                 if (result.TimedOut)
                 {
                     error = "timed out reading archive entry";
@@ -424,7 +430,7 @@ namespace RommPlugin.Core.Helpers
                 var configPath = FindLaunchboxConfig(stagingDir);
                 if (configPath == null)
                 {
-                    error = $"archive does not contain {ConfigFileName}";
+                    error = $"{ConfigFileName} not found after extracting archive";
                     return false;
                 }
 
@@ -648,16 +654,27 @@ namespace RommPlugin.Core.Helpers
                         return false;
                     }
 
-                    // 7-Zip returns 0 (ok) or 1 (warnings). Exit code 2 can still
-                    // have produced usable files for a truncated archive, so the
-                    // caller's config validation makes the final call.
-                    if (result.ExitCode == 0 || result.ExitCode == 1
-                        || Directory.EnumerateFileSystemEntries(destination).Any())
+                    // 7-Zip returns 0 (ok) or 1 (warnings). Exit code 2 is a
+                    // fatal extraction error: even if some files were written,
+                    // accepting it can hide a missing _launchbox.json and
+                    // misclassify a local extraction failure as a server-side
+                    // incomplete archive.
+                    if (result.ExitCode == 0 || result.ExitCode == 1)
                     {
                         return true;
                     }
 
-                    error = FirstNonEmpty(result.StdErr, result.StdOut) ?? $"7-Zip exited with code {result.ExitCode}";
+                    var detail = FirstNonEmpty(result.StdErr, result.StdOut);
+                    if (!string.IsNullOrWhiteSpace(detail))
+                    {
+                        detail = detail.Trim();
+                        if (detail.Length > 500)
+                            detail = detail.Substring(0, 500);
+                    }
+
+                    error = string.IsNullOrWhiteSpace(detail)
+                        ? $"7-Zip exited with code {result.ExitCode}"
+                        : $"7-Zip exited with code {result.ExitCode}: {detail}";
                     return false;
                 }
                 catch (Exception ex)

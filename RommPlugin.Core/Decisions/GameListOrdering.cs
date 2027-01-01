@@ -6,19 +6,18 @@ using RommPlugin.Core.Models;
 namespace RommPlugin.Core.Decisions
 {
     /// <summary>
-    /// Pure display ordering for the Game Manager list: games that are moving or
-    /// broken (in a non-terminal, active or failed queue state) bubble to the
-    /// top; games the user just uninstalled follow in their own group so they
-    /// stay visible and one click away from reinstalling; everything else
-    /// follows. The moving/failed and remaining groups are alphabetical by the
-    /// displayed name; the uninstalled group is most recently uninstalled first.
-    /// The game id is the deterministic final tie-breaker.
+    /// Pure display ordering for the Game Manager list, in fixed hierarchy:
+    /// downloading/installing (and paused/failed/waiting-uninstall queue work)
+    /// always sit at the top; pending downloads sit below them; games the user
+    /// just uninstalled follow in their own group; installed and remaining rows
+    /// come last. Rows inside each group are alphabetical by the displayed
+    /// name, except the uninstalled group which is most recently uninstalled
+    /// first. The game id is the deterministic final tie-breaker.
     /// </summary>
     public static class GameListOrdering
     {
-        private static readonly HashSet<DownloadStatus> ActiveStatuses = new HashSet<DownloadStatus>
+        private static readonly HashSet<DownloadStatus> TopStatuses = new HashSet<DownloadStatus>
         {
-            DownloadStatus.Pending,
             DownloadStatus.Downloading,
             DownloadStatus.Paused,
             DownloadStatus.Failed,
@@ -27,12 +26,23 @@ namespace RommPlugin.Core.Decisions
         };
 
         /// <summary>
-        /// True when the row is in motion or failed and therefore belongs on top.
+        /// True when the row is actively moving, installing or failed and
+        /// therefore belongs on the top level of the list.
         /// </summary>
         public static bool IsTopPriority(GameManagerRow row)
         {
             if (row == null || row.QueueItem == null) return false;
-            return ActiveStatuses.Contains(row.QueueItem.Status);
+            return TopStatuses.Contains(row.QueueItem.Status);
+        }
+
+        /// <summary>
+        /// True when the row is waiting in the download queue. Pending rows sit
+        /// directly below the top group and above uninstalled/installed rows.
+        /// </summary>
+        public static bool IsPending(GameManagerRow row)
+        {
+            if (row == null || row.QueueItem == null) return false;
+            return row.QueueItem.Status == DownloadStatus.Pending;
         }
 
         /// <summary>
@@ -49,9 +59,9 @@ namespace RommPlugin.Core.Decisions
         }
 
         /// <summary>
-        /// Orders rows for display: moving/failed first, then uninstalled (most
-        /// recent first), then the rest; alphabetical by
-        /// <see cref="GameManagerRow.SortName"/> inside the first and last groups.
+        /// Orders rows for display: downloading/installing first, then pending,
+        /// then uninstalled (most recent first), then the rest; alphabetical by
+        /// <see cref="GameManagerRow.SortName"/> inside the alphabetical groups.
         /// </summary>
         public static IList<GameManagerRow> Order(IEnumerable<GameManagerRow> rows)
         {
@@ -69,8 +79,9 @@ namespace RommPlugin.Core.Decisions
         private static int Rank(GameManagerRow row)
         {
             if (IsTopPriority(row)) return 0;
-            if (IsUninstalled(row)) return 1;
-            return 2;
+            if (IsPending(row)) return 1;
+            if (IsUninstalled(row)) return 2;
+            return 3;
         }
     }
 }

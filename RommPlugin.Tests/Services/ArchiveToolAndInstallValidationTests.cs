@@ -78,6 +78,36 @@ namespace RommPlugin.Tests.Services
         }
 
         [Fact]
+        public void ValidateLaunchboxConfig_SkipsWhenConfigEntryCannotBeRead()
+        {
+            // A read timeout/local I/O failure is not a server-side verdict:
+            // validation is a fail-fast optimization, never a reason to block.
+            var probe = new ArchiveProbe
+            {
+                Path = Path.Combine(_dir, "missing.zip"),
+                IsArchive = true,
+                HasLaunchboxConfig = true,
+                EntryNames = new List<string> { "game/_launchbox.json" }
+            };
+
+            ArchiveTool.ValidateLaunchboxConfig(probe.Path, probe);
+        }
+
+        [Fact]
+        public void TryExtractGameFolder_ReportsMissingConfigAfterExtraction()
+        {
+            var zip = Path.Combine(_dir, "nocfg.zip");
+            WriteZip(zip, ("game/data.bin", "data"));
+            var dest = Path.Combine(_dir, "NoCfg");
+
+            var ok = ArchiveTool.TryExtractGameFolder(zip, dest, out var error);
+
+            Assert.False(ok);
+            Assert.Contains("not found after extracting", error, StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(dest));
+        }
+
+        [Fact]
         public void ValidateLaunchboxConfig_ThrowsWhenConfigEntryIsCorrupt()
         {
             var zip = Path.Combine(_dir, "badconfig.zip");
