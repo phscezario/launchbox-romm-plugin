@@ -344,8 +344,15 @@ namespace RommPlugin.Services
                             {
                                 if (!ArchiveTool.TryExtractGameFolder(downloadPath, extractDir, out var extractError))
                                 {
-                                    throw new ArchiveIncompleteException(
-                                        $"extraction failed: {extractError}");
+                                    // The probe already saw _launchbox.json in the
+                                    // archive, so a failed extraction is a local
+                                    // transient failure (7-Zip fatal error, disk
+                                    // issue, partial write), never proof that the
+                                    // server archive lacks the config. Keep the
+                                    // downloaded archive for retry.
+                                    throw new ArchiveTransientException(
+                                        $"extraction failed: {extractError}",
+                                        "ArchiveExtractFailed");
                                 }
 
                                 // Only set once the staging→destination move
@@ -355,8 +362,9 @@ namespace RommPlugin.Services
                                 var jsonPath = Path.Combine(extractDir, RommConstants.LaunchboxConfigFile);
                                 if (!File.Exists(jsonPath))
                                 {
-                                    throw new ArchiveIncompleteException(
-                                        $"{RommConstants.LaunchboxConfigFile} missing after extraction");
+                                    throw new ArchiveTransientException(
+                                        $"{RommConstants.LaunchboxConfigFile} missing after extraction",
+                                        "ArchiveExtractFailed");
                                 }
 
                                 ConfigureLaunchBoxGame(game, extractDir, jsonPath);
@@ -456,6 +464,31 @@ namespace RommPlugin.Services
                                 SetStatus(item, DownloadStatus.Failed);
                                 item.Error = RommConstants.CorruptArchiveMarker;
                                 item.ErrorCode = RommConstants.CorruptArchiveMarker;
+                                item.InstalledPath = null;
+                            }
+                            else if (ex is ArchiveTransientException)
+                            {
+                                var transient = (ArchiveTransientException)ex;
+                                RommLogger.LogError(
+                                    $"{context} transient archive failure (errorCode={transient.ErrorCode}): {ex.Message}. Keeping archive for retry.");
+                                RommOrphanCleanupService.CleanInstallAttempt(
+                                    settings.RomsPath,
+                                    item.GameId,
+                                    item.GameName,
+                                    null,
+                                    attemptExtractDir,
+                                    InstallFailureCleanup.ShouldDeleteExtractDir(attemptExtractExisted, attemptPublishedExtractDir),
+                                    null,
+                                    // Never drop the downloaded archive here: it
+                                    // is not proven defective, so a manual Retry
+                                    // can reprocess the same bytes after a
+                                    // transient read/extraction failure.
+                                    attemptZipPath,
+                                    false);
+                                SetStatus(item, DownloadStatus.Failed);
+                                item.Error = ex.Message;
+                                item.ErrorCode = transient.ErrorCode;
+                                item.NextRetryAt = null;
                                 item.InstalledPath = null;
                             }
                             else

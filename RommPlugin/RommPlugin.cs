@@ -54,6 +54,8 @@ namespace RommPlugin
                         var s = RommPluginStorage.Load();
                         return new RommApiClient(s.RommBaseUrl ?? "http://localhost");
                     });
+                    services.AddSingleton<IRuntimeSettingsConsumer>(sp =>
+                        (IRuntimeSettingsConsumer)sp.GetRequiredService<IRommApiClient>());
                     services.AddSingleton<IDownloadQueueService>(sp =>
                     {
                         var s = RommPluginStorage.Load();
@@ -65,6 +67,8 @@ namespace RommPlugin
                         svc.SetAuthentication(s.RommBaseUrl, s.ClientApiToken, s.Username, s.Password);
                         return svc;
                     });
+                    services.AddSingleton<IRuntimeSettingsConsumer>(sp =>
+                        (IRuntimeSettingsConsumer)sp.GetRequiredService<IDownloadQueueService>());
                     services.AddSingleton<IInstalledGamesService>(sp =>
                         new InstalledGamesService(installedGamesPath));
                     services.AddSingleton<IRommMetadataMapper, RommMetadataMapper>();

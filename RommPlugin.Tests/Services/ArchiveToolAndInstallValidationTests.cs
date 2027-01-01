@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
+using System.Reflection;
 using System.Text;
+using System.Threading;
 using RommPlugin.Core.Constants;
 using RommPlugin.Core.Decisions;
 using RommPlugin.Core.Helpers;
@@ -58,6 +61,28 @@ namespace RommPlugin.Tests.Services
         }
 
         [Fact]
+        public void DefaultArchiveTimeouts_AreInfinite()
+        {
+            // Archive listing, entry reads and extraction must not abort on a
+            // short timeout: slow/weak PCs may need a long time. If truly hung,
+            // restarting LaunchBox is acceptable.
+            var timeoutFields = typeof(ArchiveTool)
+                .GetFields(BindingFlags.NonPublic | BindingFlags.Static)
+                .Where(f => f.Name.StartsWith("Default", StringComparison.Ordinal) &&
+                            f.Name.EndsWith("Timeout", StringComparison.Ordinal))
+                .ToList();
+
+            Assert.NotEmpty(timeoutFields);
+            foreach (var field in timeoutFields)
+            {
+                var timeout = (TimeSpan)field.GetValue(null);
+                Assert.True(
+                    timeout == Timeout.InfiniteTimeSpan || timeout == TimeSpan.MaxValue,
+                    $"{field.Name} must wait indefinitely, but was {timeout}");
+            }
+        }
+
+        [Fact]
         public void ValidateLaunchboxConfig_ThrowsNamingMissingExecutable()
         {
             var zip = Path.Combine(_dir, "incomplete.zip");
@@ -75,6 +100,36 @@ namespace RommPlugin.Tests.Services
 
             Assert.Equal("missing.exe", ex.MissingExecutable);
             Assert.Contains("missing.exe", ex.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public void ValidateLaunchboxConfig_SkipsWhenConfigEntryCannotBeRead()
+        {
+            // A read timeout/local I/O failure is not a server-side verdict:
+            // validation is a fail-fast optimization, never a reason to block.
+            var probe = new ArchiveProbe
+            {
+                Path = Path.Combine(_dir, "missing.zip"),
+                IsArchive = true,
+                HasLaunchboxConfig = true,
+                EntryNames = new List<string> { "game/_launchbox.json" }
+            };
+
+            ArchiveTool.ValidateLaunchboxConfig(probe.Path, probe);
+        }
+
+        [Fact]
+        public void TryExtractGameFolder_ReportsMissingConfigAfterExtraction()
+        {
+            var zip = Path.Combine(_dir, "nocfg.zip");
+            WriteZip(zip, ("game/data.bin", "data"));
+            var dest = Path.Combine(_dir, "NoCfg");
+
+            var ok = ArchiveTool.TryExtractGameFolder(zip, dest, out var error);
+
+            Assert.False(ok);
+            Assert.Contains("not found after extracting", error, StringComparison.OrdinalIgnoreCase);
+            Assert.False(Directory.Exists(dest));
         }
 
         [Fact]

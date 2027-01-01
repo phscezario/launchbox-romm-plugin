@@ -21,13 +21,16 @@ namespace RommPlugin.Core.Services
     /// Manages a queue of download items with support for concurrent downloads,
     /// progress tracking, resume capability, and persistent state.
     /// </summary>
-    public class DownloadQueueService : IDownloadQueueService
+    public class DownloadQueueService : IDownloadQueueService, IRuntimeSettingsConsumer
     {
         private readonly SemaphoreSlim _semaphore;
+        private readonly object _httpLock = new object();
         private HttpClient _http;
+        private readonly List<HttpClient> _retiredHttpClients = new List<HttpClient>();
+        private string _baseUrl;
         private readonly List<DownloadItem> _items;
         private readonly string _stateFilePath;
-        private readonly string _romsPath;
+        private string _romsPath;
         private readonly object _lock = new object();
         private readonly HashSet<int> _removedIds = new HashSet<int>();
 
@@ -78,6 +81,7 @@ namespace RommPlugin.Core.Services
         {
             _stateFilePath = stateFilePath;
             _romsPath = romsPath;
+            _baseUrl = rommBaseUrl;
             _autoRetryTransient = autoRetryTransient;
             _semaphore = new SemaphoreSlim(concurrentLimit, concurrentLimit);
             _items = new List<DownloadItem>();
@@ -93,9 +97,48 @@ namespace RommPlugin.Core.Services
         /// <inheritdoc/>
         public void SetAuthentication(string baseUrl, string token = null, string username = null, string password = null)
         {
-            _http?.Dispose();
-            _http = new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = Timeout.InfiniteTimeSpan };
-            AuthHeaderHelper.ApplyAuthentication(_http, token, username, password);
+            if (string.IsNullOrWhiteSpace(baseUrl))
+                baseUrl = string.IsNullOrWhiteSpace(_baseUrl) ? "http://localhost" : _baseUrl;
+            baseUrl = baseUrl.Trim();
+
+            var http = new HttpClient
+            {
+                BaseAddress = new Uri(baseUrl),
+                Timeout = Timeout.InfiniteTimeSpan
+            };
+            AuthHeaderHelper.ApplyAuthentication(http, token, username, password);
+
+            lock (_httpLock)
+            {
+                _baseUrl = baseUrl;
+                // Keep the previous client alive for in-flight downloads; it is
+                // disposed when the service itself is disposed. Disposing it
+                // here would abort an active transfer just because the user
+                // saved settings.
+                if (_http != null)
+                    _retiredHttpClients.Add(_http);
+                _http = http;
+            }
+        }
+
+        /// <inheritdoc/>
+        public void ApplySettings(RommPluginSettings settings)
+        {
+            if (settings == null)
+                return;
+
+            lock (_lock)
+            {
+                _romsPath = settings.RomsPath ?? string.Empty;
+            }
+
+            var baseUrl = string.IsNullOrWhiteSpace(settings.RommBaseUrl)
+                ? _baseUrl
+                : settings.RommBaseUrl.Trim();
+            if (string.IsNullOrWhiteSpace(baseUrl))
+                baseUrl = "http://localhost";
+
+            SetAuthentication(baseUrl, settings.ClientApiToken, settings.Username, settings.Password);
         }
 
         /// <inheritdoc/>
@@ -1185,7 +1228,16 @@ namespace RommPlugin.Core.Services
                 }
             }
 
-            _http?.Dispose();
+            lock (_httpLock)
+            {
+                _http?.Dispose();
+                _http = null;
+                foreach (var client in _retiredHttpClients)
+                {
+                    try { client.Dispose(); } catch { }
+                }
+                _retiredHttpClients.Clear();
+            }
             _semaphore?.Dispose();
         }
 

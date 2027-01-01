@@ -19,7 +19,6 @@ namespace RommPlugin.Tests.Services
         }
 
         [Theory]
-        [InlineData(DownloadStatus.Pending)]
         [InlineData(DownloadStatus.Downloading)]
         [InlineData(DownloadStatus.Paused)]
         [InlineData(DownloadStatus.Failed)]
@@ -31,12 +30,43 @@ namespace RommPlugin.Tests.Services
         }
 
         [Theory]
+        [InlineData(DownloadStatus.Pending)]
         [InlineData(DownloadStatus.Installed)]
         [InlineData(DownloadStatus.Completed)]
         [InlineData(DownloadStatus.Cancelled)]
-        public void IsTopPriority_FalseForStable(DownloadStatus status)
+        public void IsTopPriority_FalseForPendingAndStable(DownloadStatus status)
         {
             Assert.False(GameListOrdering.IsTopPriority(Row(1, "G", status)));
+        }
+
+        [Fact]
+        public void IsPending_TrueOnlyForPendingQueueRows()
+        {
+            Assert.True(GameListOrdering.IsPending(Row(1, "G", DownloadStatus.Pending)));
+            Assert.False(GameListOrdering.IsPending(Row(1, "G", DownloadStatus.Downloading)));
+            Assert.False(GameListOrdering.IsPending(Row(1, "G", DownloadStatus.WaitingInstall)));
+            Assert.False(GameListOrdering.IsPending(Row(1, "G", null)));
+            Assert.False(GameListOrdering.IsPending(null));
+        }
+
+        [Fact]
+        public void Order_FollowsHierarchy_DownloadingInstallingThenPendingThenUninstalledThenInstalled()
+        {
+            var rows = new List<GameManagerRow>
+            {
+                Row(1, "Zelda", DownloadStatus.Installed),
+                Row(2, "Ape Escape", DownloadStatus.Pending),
+                Uninstalled(3, "Banjo", new DateTime(2026, 10, 18, 10, 0, 0, DateTimeKind.Utc)),
+                Row(4, "Mario", DownloadStatus.Downloading),
+                Row(5, "Crash", DownloadStatus.WaitingInstall),
+                Row(6, "Sonic", DownloadStatus.Pending),
+            };
+
+            var ordered = GameListOrdering.Order(rows);
+
+            // Top: Crash (installing) + Mario (downloading), alphabetical; then
+            // pending alphabetical; then uninstalled; then installed.
+            Assert.Equal(new[] { 5, 4, 2, 6, 3, 1 }, ordered.Select(r => r.GameId));
         }
 
         [Fact]
