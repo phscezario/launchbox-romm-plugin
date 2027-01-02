@@ -104,6 +104,8 @@ namespace RommPlugin.Core.Constants
         /// </summary>
         public const string NeedsConfigMarker = "NeedsLaunchboxConfig";
 
+        public const string CorruptArchiveRedownloadCode = "CorruptArchiveRedownload";
+
         /// <summary>Maximum automatic re-downloads for a corrupt archive before giving up as Failed.</summary>
         public const int MaxCorruptArchiveRedownloads = 3;
     }

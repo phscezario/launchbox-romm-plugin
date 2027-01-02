@@ -352,10 +352,47 @@ namespace RommPlugin.Core.Services
 
         private async Task DownloadWithResumeAsync(DownloadItem item, CancellationToken ct)
         {
+            var forceFresh = false;
+            while (true)
+            {
+                var restart = await TransferAsync(item, forceFresh, ct);
+                if (!restart)
+                    break;
+                if (forceFresh)
+                    throw new IOException("server response changed while restarting the download");
+                forceFresh = true;
+            }
+
+            FinishDownload(item);
+        }
+
+        private async Task<bool> TransferAsync(DownloadItem item, bool forceFresh, CancellationToken ct)
+        {
+            if (forceFresh)
+                DeletePartForRestart(item);
+
             long existingBytes = 0;
             if (File.Exists(item.PartFilePath))
             {
                 existingBytes = new FileInfo(item.PartFilePath).Length;
+            }
+
+            if (existingBytes == 0)
+            {
+                item.ResumedFromBytes = 0;
+                item.ResumeValidator = null;
+                item.TotalBytes = 0;
+            }
+
+            var overlap = ResumeOverlap.OverlapFor(existingBytes);
+            var rangeStart = existingBytes - overlap;
+            byte[] localTail = overlap > 0 ? ReadPartTail(item.PartFilePath, existingBytes, overlap) : null;
+            if (overlap > 0 && localTail == null)
+            {
+                overlap = 0;
+                rangeStart = 0;
+                DeletePartForRestart(item);
+                existingBytes = 0;
             }
 
             FileMode mode;
@@ -364,15 +401,18 @@ namespace RommPlugin.Core.Services
             using (var request = new HttpRequestMessage(HttpMethod.Get,
                 DownloadEndpoint.ForGame(item.GameId, item.FsName)))
             {
+                request.Headers.Range = new RangeHeaderValue(rangeStart, null);
                 if (existingBytes > 0)
                 {
-                    request.Headers.Range = new RangeHeaderValue(existingBytes, null);
+                    var ifRange = ResumeOverlap.ParseValidator(item.ResumeValidator);
+                    if (ifRange != null)
+                        request.Headers.IfRange = ifRange;
                 }
 
                 using (var response = await _http.SendAsync(request,
                     HttpCompletionOption.ResponseHeadersRead, ct))
                 {
-                    RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': HTTP {(int)response.StatusCode} {response.StatusCode} (resuming from {existingBytes} bytes)");
+                    RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': HTTP {(int)response.StatusCode} {response.StatusCode} (resuming from {existingBytes} bytes, overlap {overlap})");
 
                     if (!response.IsSuccessStatusCode)
                     {
@@ -395,25 +435,48 @@ namespace RommPlugin.Core.Services
                         }
                         throw ex;
                     }
+                    var contentRange = response.Content.Headers.ContentRange;
                     if (existingBytes > 0 && response.StatusCode != HttpStatusCode.PartialContent)
                     {
-                        RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': server ignored Range, restarting from zero");
+                        RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': server ignored Range (or If-Range failed), restarting from zero");
                     }
                     if (response.StatusCode == HttpStatusCode.PartialContent)
                     {
-                        mode = FileMode.Append;
+                        var rangeProblem = ResumeOverlap.CheckPartialResponse(
+                            contentRange?.From,
+                            contentRange?.Length,
+                            rangeStart,
+                            item.TotalBytes);
+                        if (rangeProblem != null)
+                        {
+                            RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': unsafe resume ({rangeProblem}), restarting from zero");
+                            return true;
+                        }
+
+                        if (existingBytes > 0)
+                        {
+                            mode = FileMode.Append;
+                        }
+                        else
+                        {
+                            mode = FileMode.Create;
+                            item.ResumeValidator = ResumeOverlap.ValidatorFrom(response.Headers.ETag);
+                        }
                     }
                     else
                     {
                         mode = FileMode.Create;
                         existingBytes = 0;
+                        overlap = 0;
+                        item.ResumedFromBytes = 0;
+                        item.ResumeValidator = ResumeOverlap.ValidatorFrom(response.Headers.ETag);
                     }
 
                     // Prefer the server's own total (Content-Range) — RomM may
                     // stream without Content-Length, which used to leave
                     // TotalBytes at 0 and the progress bar dead at 0%.
-                    totalBytes = response.Content.Headers.ContentRange?.Length
-                        ?? (existingBytes + (response.Content.Headers.ContentLength ?? 0));
+                    totalBytes = contentRange?.Length
+                        ?? (existingBytes + Math.Max(0, (response.Content.Headers.ContentLength ?? 0) - overlap));
 
                     item.TotalBytes = totalBytes;
                     item.BytesReceived = existingBytes;
@@ -421,7 +484,6 @@ namespace RommPlugin.Core.Services
                     item._lastBytesReceived = existingBytes;
 
                     using (var stream = await response.Content.ReadAsStreamAsync())
-                    using (var file = new FileStream(item.PartFilePath, mode, FileAccess.Write, FileShare.None))
                     using (var stallCts = new CancellationTokenSource())
                     using (var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, stallCts.Token))
                     {
@@ -435,6 +497,32 @@ namespace RommPlugin.Core.Services
                         // Reset on every chunk; the .part file is kept for resume.
                         stallCts.CancelAfter(StallTimeout);
 
+                        if (overlap > 0)
+                        {
+                            var remoteOverlap = new byte[overlap];
+                            var filled = 0;
+                            while (filled < overlap)
+                            {
+                                var n = await stream.ReadAsync(remoteOverlap, filled, (int)overlap - filled, linkedCts.Token);
+                                if (n <= 0) break;
+                                filled += n;
+                                stallCts.CancelAfter(StallTimeout);
+                            }
+
+                            if (filled < overlap || !ResumeOverlap.BytesEqual(localTail, remoteOverlap, (int)overlap))
+                            {
+                                RommLogger.Log(
+                                    $"[Download] Game {item.GameId} '{item.GameName}': resume overlap mismatch at {rangeStart} " +
+                                    $"({filled}/{overlap} bytes compared); server archive changed, restarting from zero");
+                                return true;
+                            }
+
+                            if (item.ResumedFromBytes <= 0)
+                                item.ResumedFromBytes = existingBytes;
+                            RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': resume overlap verified ({overlap} bytes), appending from {existingBytes}");
+                        }
+
+                        using (var file = new FileStream(item.PartFilePath, mode, FileAccess.Write, FileShare.None))
                         while ((bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, linkedCts.Token)) > 0)
                         {
                             stallCts.CancelAfter(StallTimeout);
@@ -462,6 +550,53 @@ namespace RommPlugin.Core.Services
                 }
             }
 
+            return false;
+        }
+
+        private static void DeletePartForRestart(DownloadItem item)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(item.PartFilePath) && File.Exists(item.PartFilePath))
+                    File.Delete(item.PartFilePath);
+            }
+            catch (Exception ex)
+            {
+                throw new IOException($"could not delete partial file '{item.PartFilePath}' to restart: {ex.Message}", ex);
+            }
+
+            item.ResumedFromBytes = 0;
+            item.ResumeValidator = null;
+            item.BytesReceived = 0;
+        }
+
+        private static byte[] ReadPartTail(string path, long length, long count)
+        {
+            try
+            {
+                var tail = new byte[count];
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    fs.Seek(length - count, SeekOrigin.Begin);
+                    var filled = 0;
+                    while (filled < count)
+                    {
+                        var n = fs.Read(tail, filled, (int)count - filled);
+                        if (n <= 0) return null;
+                        filled += n;
+                    }
+                }
+                return tail;
+            }
+            catch (Exception ex)
+            {
+                RommLogger.LogError($"[Download] could not read tail of '{path}' for resume check: {ex.Message}");
+                return null;
+            }
+        }
+
+        private void FinishDownload(DownloadItem item)
+        {
             if (item.Status == DownloadStatus.Cancelled)
             {
                 try { if (File.Exists(item.PartFilePath)) File.Delete(item.PartFilePath); }
@@ -509,13 +644,19 @@ namespace RommPlugin.Core.Services
             // instead of minutes into an extraction. Failing with the corrupt
             // marker routes the item into the existing delete + re-download flow
             // (bounded by MaxCorruptArchiveRedownloads).
-            if (!DownloadArchiveDecider.IsReleasable(finalPath, isZipContent))
+            var wasResumed = item.ResumedFromBytes > 0;
+            if (wasResumed && isZipContent)
+                RommLogger.Log($"[Download] Game {item.GameId} '{item.GameName}': zip was resumed from {item.ResumedFromBytes} bytes; running full integrity test");
+
+            if (!DownloadArchiveDecider.IsReleasable(finalPath, isZipContent, wasResumed, out var integrityError))
             {
                 HandleCorruptDownload(
                     item,
                     finalPath,
                     RommConstants.CorruptArchiveMarker,
-                    "downloaded archive is unreadable (corrupt/truncated)");
+                    string.IsNullOrWhiteSpace(integrityError)
+                        ? "downloaded archive is unreadable (corrupt/truncated)"
+                        : $"downloaded archive failed the integrity test: {integrityError}");
                 SaveState();
                 return;
             }
@@ -571,6 +712,9 @@ namespace RommPlugin.Core.Services
         private void HandleCorruptDownload(DownloadItem item, string path, string code, string message)
         {
             item.CorruptArchiveAttempts++;
+            item.ResumedFromBytes = 0;
+            item.ResumeValidator = null;
+            item.BytesReceived = 0;
             item.Error = message;
             item.ErrorCode = code;
             item.SpeedBytesPerSecond = 0;
@@ -585,9 +729,9 @@ namespace RommPlugin.Core.Services
                     $"[Download] Game {item.GameId} '{item.GameName}' phase=integrity code={code} path='{path}' {message}; " +
                     $"re-downloading {item.CorruptArchiveAttempts}/{RommConstants.MaxCorruptArchiveRedownloads}");
                 var delay = RetryPolicy.ComputeDelay(item.CorruptArchiveAttempts, TimeSpan.FromSeconds(30));
-                ScheduleRetryTimer(item, delay);
                 item.Status = DownloadStatus.Pending;
                 item.NextRetryAt = DateTime.UtcNow + delay;
+                ScheduleRetryTimer(item, delay);
                 item.StatusUpdatedAt = DateTime.UtcNow;
                 ItemStateChanged?.Invoke(item);
             }
@@ -654,6 +798,17 @@ namespace RommPlugin.Core.Services
                 try
                 {
                     await Task.Delay(wait);
+
+                    for (var i = 0; i < 20; i++)
+                    {
+                        var next = item?.NextRetryAt;
+                        if (item == null || item.Status != DownloadStatus.Pending || !next.HasValue)
+                            break;
+                        var remaining = next.Value - DateTime.UtcNow;
+                        if (remaining <= TimeSpan.Zero)
+                            break;
+                        await Task.Delay(remaining + TimeSpan.FromMilliseconds(50));
+                    }
                 }
                 catch
                 {
@@ -899,6 +1054,41 @@ namespace RommPlugin.Core.Services
                 }
             }
             SaveState();
+        }
+
+        public bool RequeueCorruptArchive(int gameId, string error)
+        {
+            DownloadItem item;
+            lock (_lock)
+            {
+                item = _items.FirstOrDefault(i => i.GameId == gameId &&
+                    (i.Status == DownloadStatus.WaitingInstall || i.Status == DownloadStatus.Failed));
+                if (item == null) return false;
+
+                if (!string.IsNullOrEmpty(item.PartFilePath))
+                    RommArchiveHelper.DeleteFileWithRetry(item.PartFilePath);
+
+                if (item.Cts == null || item.Cts.IsCancellationRequested)
+                {
+                    item.Cts?.Dispose();
+                    item.Cts = new CancellationTokenSource();
+                }
+                item.RetryCount = 0;
+                item.TotalBytes = 0;
+                item.CompletedAt = null;
+
+                HandleCorruptDownload(
+                    item,
+                    item.FilePath,
+                    RommConstants.CorruptArchiveMarker,
+                    string.IsNullOrWhiteSpace(error)
+                        ? "archive failed to extract (corrupt)"
+                        : $"archive failed to extract (corrupt): {error}");
+            }
+
+            SaveState();
+            StartNext();
+            return true;
         }
 
         /// <inheritdoc/>

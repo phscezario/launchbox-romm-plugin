@@ -704,6 +704,102 @@ namespace RommPlugin.Core.Helpers
             }
         }
 
+        private static readonly string[] CorruptionSignatures =
+        {
+            "CRC Failed",
+            "Data Error",
+            "Headers Error",
+            "Unexpected end of data",
+            "Unconfirmed start of archive",
+            "Can not open the file as archive",
+            "Cannot open the file as archive",
+            "There are data after the end of archive",
+            "Is not archive",
+        };
+
+        public static bool LooksLikeCorruption(string error)
+        {
+            if (string.IsNullOrWhiteSpace(error))
+                return false;
+
+            foreach (var signature in CorruptionSignatures)
+            {
+                if (error.IndexOf(signature, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+
+            return error.IndexOf("CRC", StringComparison.OrdinalIgnoreCase) >= 0
+                && error.IndexOf("invalid", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool TryTestArchive(string archivePath, out string error, TimeSpan? timeout = null)
+        {
+            error = null;
+
+            if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+            {
+                error = "archive not found";
+                return false;
+            }
+
+            var sevenZip = FindSevenZip();
+            if (!string.IsNullOrWhiteSpace(sevenZip))
+            {
+                try
+                {
+                    var result = RunProcess(sevenZip, $"t -bd \"{archivePath}\"", timeout ?? DefaultExtractTimeout);
+                    if (result.TimedOut)
+                    {
+                        error = "integrity test timed out";
+                        return false;
+                    }
+
+                    if (result.ExitCode == 0 || result.ExitCode == 1)
+                        return true;
+
+                    var detail = FirstNonEmpty(result.StdErr, result.StdOut);
+                    if (!string.IsNullOrWhiteSpace(detail))
+                    {
+                        detail = detail.Trim();
+                        if (detail.Length > 500)
+                            detail = detail.Substring(0, 500);
+                    }
+
+                    error = string.IsNullOrWhiteSpace(detail)
+                        ? $"7-Zip test exited with code {result.ExitCode}"
+                        : $"7-Zip test exited with code {result.ExitCode}: {detail}";
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    RommLogger.LogError($"[Archive] 7-Zip test could not run for '{archivePath}': {ex.Message}; falling back to .NET");
+                }
+            }
+
+            try
+            {
+                var buffer = new byte[81920];
+                using (var archive = ZipFile.OpenRead(archivePath))
+                {
+                    foreach (var entry in archive.Entries)
+                    {
+                        using (var stream = entry.Open())
+                        {
+                            while (stream.Read(buffer, 0, buffer.Length) > 0)
+                            {
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
         /// <summary>
         /// Finds the shallowest <c>_launchbox.json</c> under a directory. Returns
         /// null when absent or when the directory cannot be enumerated.

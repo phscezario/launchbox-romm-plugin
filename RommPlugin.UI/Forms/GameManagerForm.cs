@@ -391,6 +391,14 @@ namespace RommPlugin.UI.Forms
                     var error = fileItem?.Error;
                     var code = fileItem?.ErrorCode;
 
+                    if (code == RommConstants.CorruptArchiveRedownloadCode
+                        && _queueService.RequeueCorruptArchive(id, error))
+                    {
+                        RommLogger.Log($"[GameManager] Game {id}: corrupt archive after extraction, re-downloading");
+                        changed = true;
+                        continue;
+                    }
+
                     // Terminal verdicts (ArchiveIncomplete / NeedsLaunchboxConfig
                     // / CorruptArchive) are preserved verbatim and never retried
                     // automatically; only an explicit force-retry clears them.
@@ -1557,7 +1565,6 @@ namespace RommPlugin.UI.Forms
             colTimeRemaining.HeaderText = LocaleManager.Get("dm.col_time_remaining");
             colSize.HeaderText = LocaleManager.Get("dm.col_size");
         }
-
 
     }
 }

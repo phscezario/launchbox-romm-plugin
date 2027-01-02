@@ -22,10 +22,24 @@ namespace RommPlugin.Core.Decisions
         /// <param name="isZipContent">Whether the transferred bytes start with a zip local file header.</param>
         public static bool IsReleasable(string finalPath, bool isZipContent)
         {
+            return IsReleasable(finalPath, isZipContent, false, out _);
+        }
+
+        public static bool IsReleasable(string finalPath, bool isZipContent, bool wasResumed, out string error)
+        {
+            error = null;
             if (!isZipContent) return true;
 
             var probe = ArchiveTool.Probe(finalPath);
-            return probe.IsArchive;
+            if (!probe.IsArchive)
+            {
+                error = probe.Error;
+                return false;
+            }
+
+            if (!wasResumed) return true;
+
+            return ArchiveTool.TryTestArchive(finalPath, out error);
         }
     }
 }
