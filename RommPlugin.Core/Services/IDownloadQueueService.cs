@@ -106,6 +106,8 @@ namespace RommPlugin.Core.Services
         /// <param name="errorCode">Machine-readable error code (marker or failure reason).</param>
         void MarkInstallFailed(int gameId, string error, string errorCode);
 
+        bool RequeueCorruptArchive(int gameId, string error);
+
         /// <summary>
         /// Retries a failed installation by resetting the item to the waiting-for-install state.
         /// </summary>

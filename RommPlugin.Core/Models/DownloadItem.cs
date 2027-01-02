@@ -76,6 +76,10 @@ namespace RommPlugin.Core.Models
         /// </summary>
         public int CorruptArchiveAttempts { get; set; }
 
+        public long ResumedFromBytes { get; set; }
+
+        public string ResumeValidator { get; set; }
+
         /// <summary>
         /// Gets or sets the timestamp when the download was added to the queue.
         /// </summary>

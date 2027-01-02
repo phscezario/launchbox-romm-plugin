@@ -235,6 +235,13 @@ namespace RommPlugin.Core.Decisions
         }
     }
 
+    public class ArchiveCorruptException : Exception
+    {
+        public ArchiveCorruptException(string message) : base(message)
+        {
+        }
+    }
+
     internal static class RandomProvider
     {
         private static readonly Random Random = new Random();

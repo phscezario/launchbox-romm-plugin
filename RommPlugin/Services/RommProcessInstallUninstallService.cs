@@ -344,6 +344,11 @@ namespace RommPlugin.Services
                             {
                                 if (!ArchiveTool.TryExtractGameFolder(downloadPath, extractDir, out var extractError))
                                 {
+                                    if (ArchiveTool.LooksLikeCorruption(extractError))
+                                    {
+                                        throw new ArchiveCorruptException($"extraction failed: {extractError}");
+                                    }
+
                                     // The probe already saw _launchbox.json in the
                                     // archive, so a failed extraction is a local
                                     // transient failure (7-Zip fatal error, disk
@@ -445,6 +450,25 @@ namespace RommPlugin.Services
                                         ? RommConstants.ArchiveIncompleteMarker
                                         : ex.Message);
                                 item.ErrorCode = RommConstants.ArchiveIncompleteMarker;
+                                item.NextRetryAt = null;
+                                item.InstalledPath = null;
+                            }
+                            else if (ex is ArchiveCorruptException)
+                            {
+                                RommLogger.LogError($"{context} archive is corrupt: {ex.Message}. Deleting it and downloading again.");
+                                RommOrphanCleanupService.CleanInstallAttempt(
+                                    settings.RomsPath,
+                                    item.GameId,
+                                    item.GameName,
+                                    null,
+                                    attemptExtractDir,
+                                    InstallFailureCleanup.ShouldDeleteExtractDir(attemptExtractExisted, attemptPublishedExtractDir),
+                                    item.PartFilePath,
+                                    attemptZipPath,
+                                    true);
+                                SetStatus(item, DownloadStatus.Failed);
+                                item.Error = ex.Message;
+                                item.ErrorCode = RommConstants.CorruptArchiveRedownloadCode;
                                 item.NextRetryAt = null;
                                 item.InstalledPath = null;
                             }
@@ -802,8 +826,6 @@ namespace RommPlugin.Services
                 }
             }
         }
-
-
 
         /// <summary>
         /// Resolves the file the download actually produced. RomM may stream a
